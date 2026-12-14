@@ -1,4 +1,4 @@
-# oxwhcul/.github
+# High-Risk-Org-Space/.github
 
 Central reusable GitHub Actions workflows for `oxwhcul` public repositories.
 
