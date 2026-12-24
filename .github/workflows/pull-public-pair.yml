@@ -188,6 +188,7 @@ jobs:
               '  workflow_dispatch:' \
               'permissions:' \
               '  contents: write' \
+              '  workflows: write' \
               'jobs:' \
               '  pull:' \
               '    uses: High-Risk-Org-Space/.github/.github/workflows/pull-public-pair.yml@dev' \
