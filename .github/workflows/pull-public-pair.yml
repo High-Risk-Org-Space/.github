@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: pub
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Clone private pair (read-only)
         env:
@@ -82,11 +82,11 @@ jobs:
         id: compare
         run: |
           set -euo pipefail
-          git -C pub fetch -q ../src HEAD
-          # In sync if trees match, or differ only by the caller workflow
-          # (injected into public when private lacks it).
-          diff_files=$(git -C pub diff --name-only HEAD FETCH_HEAD | grep -v '^.github/workflows/pull-pair.yml$' || true)
-          if [ -z "$diff_files" ] && git -C pub cat-file -e HEAD:.github/workflows/pull-pair.yml 2>/dev/null; then
+          # In sync if trees match ignoring the caller workflow, which is
+          # always rewritten canonically into the public snapshot.
+          src_list=$(git -C src ls-tree -r HEAD | grep -v '.github/workflows/pull-pair.yml$' || true)
+          pub_list=$(git -C pub ls-tree -r HEAD | grep -v '.github/workflows/pull-pair.yml$' || true)
+          if [ "$src_list" = "$pub_list" ] && git -C pub cat-file -e HEAD:.github/workflows/pull-pair.yml 2>/dev/null; then
             echo "Already in sync; nothing to publish."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
