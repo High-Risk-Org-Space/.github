@@ -180,26 +180,25 @@ jobs:
           git -C pub read-tree "$priv_tree"
           if true; then
             echo "Writing canonical caller workflow into snapshot."
-            cat > /tmp/pull-pair.yml <<EOF
-          name: Pull private pair
-          on:
-            schedule:
-              - cron: "*/30 * * * *"
-            workflow_dispatch:
-          permissions:
-            contents: write
-          jobs:
-            pull:
-              uses: High-Risk-Org-Space/.github/.github/workflows/pull-public-pair.yml@dev
-              with:
-                private_repo: $PRIVATE_REPO
-                source_branch: $SOURCE_BRANCH
-                target_branch: $TARGET_BRANCH
-                workflow_ref: dev
-                extra_blocked_files: "$EXTRA_BLOCKED"
-              secrets:
-                read_token: \${{ secrets.PAIR_SYNC_READ_TOKEN }}
-          EOF
+            printf '%s\n' \
+              'name: Pull private pair' \
+              'on:' \
+              '  schedule:' \
+              '    - cron: "*/30 * * * *"' \
+              '  workflow_dispatch:' \
+              'permissions:' \
+              '  contents: write' \
+              'jobs:' \
+              '  pull:' \
+              '    uses: High-Risk-Org-Space/.github/.github/workflows/pull-public-pair.yml@dev' \
+              '    with:' \
+              "      private_repo: $PRIVATE_REPO" \
+              "      source_branch: $SOURCE_BRANCH" \
+              "      target_branch: $TARGET_BRANCH" \
+              '      workflow_ref: dev' \
+              "      extra_blocked_files: \"$EXTRA_BLOCKED\"" \
+              '    secrets:' \
+              '      read_token: ${{ secrets.PAIR_SYNC_READ_TOKEN }}' > /tmp/pull-pair.yml
             blob=$(git -C pub hash-object -w /tmp/pull-pair.yml)
             git -C pub update-index --add --cacheinfo "100644,$blob,.github/workflows/pull-pair.yml"
           fi
