@@ -174,12 +174,12 @@ jobs:
           git -C pub fetch -q ../src HEAD
           export GIT_AUTHOR_NAME=automation GIT_AUTHOR_EMAIL=automation@localhost
           export GIT_COMMITTER_NAME=automation GIT_COMMITTER_EMAIL=automation@localhost
-          # Safeguard: public must always end up with the caller workflow,
-          # even if the private tree is missing it for whatever reason.
+          # Safeguard: public always ends up with the canonical caller
+          # workflow, whether private is missing it or has a malformed one.
           export GIT_INDEX_FILE="$PWD/pub/.git/pair-index"
           git -C pub read-tree "$priv_tree"
-          if ! git -C pub ls-files --error-unmatch .github/workflows/pull-pair.yml >/dev/null 2>&1; then
-            echo "Caller workflow missing from private tree; injecting canonical caller."
+          if true; then
+            echo "Writing canonical caller workflow into snapshot."
             cat > /tmp/pull-pair.yml <<EOF
           name: Pull private pair
           on:
