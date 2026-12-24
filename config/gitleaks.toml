@@ -18,7 +18,7 @@ description = "Local home-directory path (personal machine layout)"
 # allowlist regexes match bare /home/... and /Users/... paths and would
 # otherwise suppress this rule entirely (found in testing 2026-12-24).
 regex = '''((?:^|[^\w])(?:/home/[a-z][a-z0-9_-]*/[^\s'"]*|/Users/[A-Za-z][^/\s'"]+/[^\s'"]*|[A-Za-z]:\\Users\\[^\\\s'"]+\\[^\s'"]*))'''
-[rules.allowlist]
+[[rules.allowlists]]
 regexes = [
   '''/home/runner/''',
   '''/Users/Shared/''',
@@ -33,10 +33,10 @@ regexes = [
 id = "personal-email"
 keywords = ["gmail", "hotmail", "outlook", "yahoo", "icloud"]
 description = "Personal email address"
-regex = '''[A-Za-z0-9._%+-]+@(hotmail|outlook|gmail|yahoo|icloud|live|msn)\.(com|com\.au|net|org)'''
-[rules.allowlist]
+regex = '''[A-Za-z0-9._%+-]+@(?:hotmail|outlook|gmail|yahoo|icloud|live|msn)\.(?:com|com\.au|net|org)'''
+[[rules.allowlists]]
 regexes = [
-  '''(?i)(example|test|fixture|sample|demo|placeholder|someone|your[-_.]?|user@|name@|john|jane|foo|bar)''',
+  '''(?i)^(your[-_.]?(e-?mail|name|address)|example|test|fixture|sample|demo|placeholder|someone|user|name|john|jane|foo|bar)[-_.a-z0-9]*@''',
 ]
 
 # Cloudflare workers.dev endpoints: incident/dispatcher endpoints and their
@@ -46,7 +46,7 @@ id = "workers-dev-endpoint"
 keywords = ["workers.dev"]
 description = "workers.dev endpoint (runtime-only infrastructure address)"
 regex = '''[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*\.workers\.dev'''
-[rules.allowlist]
+[[rules.allowlists]]
 regexes = [
   '''(?i)(example|your[-_.]?|my[-_.]?worker|placeholder)''',
 ]
@@ -59,7 +59,7 @@ id = "known-token-prefix"
 keywords = ["ghp_", "gho_", "github_pat_", "sk-ant-", "sk-proj-", "sk-", "sk_live_", "rk_live_", "AKIA", "ASIA", "xoxb-", "xoxp-", "AIza", "glpat-", "npm_", "hf_"]
 description = "Known credential token prefix"
 regex = '''(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}|[sr]k_live_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,})'''
-[rules.allowlist]
+[[rules.allowlists]]
 regexes = [
   '''(?i)(example|test|fixture|sample|placeholder|dummy|fake|xxxx|1234567890)''',
 ]
@@ -73,7 +73,7 @@ id = "aws-secret-assignment"
 keywords = ["aws_secret_access_key"]
 description = "AWS secret access key assignment"
 regex = '''(?i)aws_secret_access_key\s*[:=]\s*['"][A-Za-z0-9/+=]{40}['"]'''
-[rules.allowlist]
+[[rules.allowlists]]
 regexes = [
   '''(?i)(example|test|fixture|sample|placeholder|dummy|fake)''',
 ]
@@ -85,7 +85,7 @@ id = "database-url-password"
 keywords = ["postgres://", "postgresql://", "mysql://", "mongodb://", "mongodb+srv://", "redis://", "amqp://"]
 description = "Connection URL with embedded password"
 regex = '''(postgres|postgresql|mysql|mongodb(\+srv)?|redis|rediss|amqp)://[^/\s:'"]+:[^/\s@'"]+@'''
-[rules.allowlist]
+[[rules.allowlists]]
 regexes = [
   '''(?i)(user:pass|username:password|example|placeholder|changeme|:password@|:pass@)''',
 ]
