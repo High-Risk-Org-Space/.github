@@ -1,0 +1,170 @@
+name: Pull public pair
+
+# What it does: called from a public repo on a schedule, clones its private
+# pair, scans that tree fail-closed, and publishes it as one snapshot commit
+# on this public repo. Example: public python-toolbox pulls private dev,
+# scans, and updates its own main; no private history is referenced.
+#
+# The only credential is a read-only PAT for the private pair repos, held as
+# an org secret selected to the public pair repos (org secrets reach public
+# repos on the Free plan; they do not reach private repos). Publishing uses
+# the built-in GITHUB_TOKEN, so no write-capable token exists anywhere.
+# Caller pins this workflow by SHA and passes the same SHA as workflow_ref.
+
+on:
+  workflow_call:
+    inputs:
+      private_repo:
+        description: "Private pair repo, owner/name"
+        required: true
+        type: string
+      source_branch:
+        description: "Branch on the private pair to publish"
+        required: false
+        type: string
+        default: dev
+      target_branch:
+        description: "Branch on this public repo to update"
+        required: false
+        type: string
+        default: main
+      workflow_ref:
+        description: "SHA of this workflow's repo, for the scan config checkout"
+        required: true
+        type: string
+      extra_blocked_files:
+        description: "Space-separated repo-relative paths that must never publish"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      read_token:
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pull-public-${{ github.repository }}-${{ inputs.target_branch }}
+  cancel-in-progress: false
+
+jobs:
+  pull:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      - name: Check out this public repo
+        uses: actions/checkout@v4
+        with:
+          path: pub
+          fetch-depth: 1
+
+      - name: Clone private pair (read-only)
+        env:
+          READ_TOKEN: ${{ secrets.read_token }}
+          PRIVATE_REPO: ${{ inputs.private_repo }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+        run: |
+          set -euo pipefail
+          if [ -z "${READ_TOKEN:-}" ]; then
+            echo "PAIR_SYNC_READ_TOKEN org secret is not available to this repo."
+            echo "Create a fine-grained PAT (contents:read on the private pair repos),"
+            echo "add it as an org secret selected to the public pair repos."
+            exit 1
+          fi
+          git clone -q --depth 1 --branch "$SOURCE_BRANCH" \
+            "https://x-access-token:${READ_TOKEN}@github.com/${PRIVATE_REPO}.git" src
+          echo "private tree: $(git -C src rev-parse 'HEAD^{tree}')"
+          echo "public tree:  $(git -C pub rev-parse 'HEAD^{tree}')"
+
+      - name: Stop if already in sync
+        id: compare
+        run: |
+          set -euo pipefail
+          if [ "$(git -C src rev-parse 'HEAD^{tree}')" = "$(git -C pub rev-parse 'HEAD^{tree}')" ]; then
+            echo "Already in sync; nothing to publish."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out scan config at pinned ref
+        if: steps.compare.outputs.changed == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: High-Risk-Org-Space/.github
+          ref: ${{ inputs.workflow_ref }}
+          path: cfg
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Block sensitive filenames
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          EXTRA_BLOCKED: ${{ inputs.extra_blocked_files }}
+        run: |
+          set -euo pipefail
+          files=$(git -C src ls-files)
+          fail=0
+          while IFS= read -r f; do
+            base=$(basename "$f")
+            case "$base" in
+              .env|.env.*)
+                [ "$base" = ".env.example" ] || { echo "BLOCK: $f"; fail=1; } ;;
+              *.pem|*.key|*.p12|*.pfx|*.keystore|id_rsa*|id_ed25519*|id_ecdsa*|credentials*.json)
+                echo "BLOCK: $f"; fail=1 ;;
+            esac
+          done <<< "$files"
+          for extra in $EXTRA_BLOCKED; do
+            if printf '%s\n' "$files" | grep -qx "$extra"; then
+              echo "BLOCK: $extra (extra_blocked_files)"; fail=1
+            fi
+          done
+          [ "$fail" = 0 ] || { echo "Sensitive filenames present; not publishing."; exit 1; }
+          echo "Filename check clean."
+
+      - name: Install pinned gitleaks (checksum-verified)
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          GITLEAKS_VERSION: 8.30.1
+        run: |
+          set -euo pipefail
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$asset" "$base/$asset"
+          curl -fsSL -o checksums.txt "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep " $asset\$" checksums.txt | sha256sum -c -
+          tar xzf "$asset" gitleaks
+          ./gitleaks version
+
+      - name: Scan tree (fail-closed)
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          ignore_args=()
+          if [ -f src/.gitleaksignore ]; then
+            grep -v '^#' src/.gitleaksignore | grep -v '^$' | sed 's|^|src/|' > /tmp/gitleaksignore
+            ignore_args=(--gitleaks-ignore-path /tmp/gitleaksignore)
+          fi
+          ./gitleaks dir src --config cfg/config/gitleaks.toml "${ignore_args[@]}" --redact --exit-code 2 --no-banner
+          echo "Scan clean."
+
+      - name: Publish snapshot and verify
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          set -euo pipefail
+          priv_tree=$(git -C src rev-parse 'HEAD^{tree}')
+          # Bring private objects in without referencing private history:
+          # the snapshot commit's only parent is the previous public tip.
+          git -C pub fetch -q ../src HEAD
+          export GIT_AUTHOR_NAME=automation GIT_AUTHOR_EMAIL=automation@localhost
+          export GIT_COMMITTER_NAME=automation GIT_COMMITTER_EMAIL=automation@localhost
+          new=$(git -C pub commit-tree "$priv_tree" -p HEAD \
+            -m "Sync public snapshot ($(date -u +%F))")
+          git -C pub push -q origin "$new:refs/heads/$TARGET_BRANCH"
+          git -C pub fetch -q origin "$TARGET_BRANCH"
+          got=$(git -C pub rev-parse 'FETCH_HEAD^{tree}')
+          [ "$got" = "$priv_tree" ] || { echo "VERIFY FAILED: public tree $got != private tree $priv_tree"; exit 1; }
+          echo "Published and verified snapshot $new"
