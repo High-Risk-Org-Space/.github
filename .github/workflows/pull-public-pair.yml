@@ -178,8 +178,14 @@ jobs:
           # workflow, whether private is missing it or has a malformed one.
           export GIT_INDEX_FILE="$PWD/pub/.git/pair-index"
           git -C pub read-tree "$priv_tree"
-          if true; then
-            echo "Writing canonical caller workflow into snapshot."
+          if git -C pub cat-file -e HEAD:.github/workflows/pull-pair.yml 2>/dev/null; then
+            # Preserve public caller exactly: GITHUB_TOKEN cannot push
+            # workflow-file changes, and private copy may be missing/malformed.
+            echo "Preserving public caller workflow in snapshot."
+            blob=$(git -C pub rev-parse HEAD:.github/workflows/pull-pair.yml)
+            git -C pub update-index --add --cacheinfo "100644,$blob,.github/workflows/pull-pair.yml"
+          else
+            echo "No public caller yet; injecting canonical caller (bootstrap)."
             printf '%s\n' \
               'name: Pull private pair' \
               'on:' \
@@ -188,7 +194,6 @@ jobs:
               '  workflow_dispatch:' \
               'permissions:' \
               '  contents: write' \
-              '  workflows: write' \
               'jobs:' \
               '  pull:' \
               '    uses: High-Risk-Org-Space/.github/.github/workflows/pull-public-pair.yml@dev' \
