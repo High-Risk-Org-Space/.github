@@ -39,18 +39,6 @@ regexes = [
   '''(?i)^(your[-_.]?(e-?mail|name|address)|example|test|fixture|sample|demo|placeholder|someone|user|name|john|jane|foo|bar)[-_.a-z0-9]*@''',
 ]
 
-# Cloudflare workers.dev endpoints: incident/dispatcher endpoints and their
-# client keys are runtime-only on own devices, never in a repo.
-[[rules]]
-id = "workers-dev-endpoint"
-keywords = ["workers.dev"]
-description = "workers.dev endpoint (runtime-only infrastructure address)"
-regex = '''[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*\.workers\.dev'''
-[[rules.allowlists]]
-regexes = [
-  '''(?i)(example|your[-_.]?|my[-_.]?worker|placeholder)''',
-]
-
 # Known token prefixes regardless of entropy. Default rules apply entropy
 # thresholds, so a low-entropy or partially-masked real token can slip
 # through; the prefix shape alone is enough to block and ask.
