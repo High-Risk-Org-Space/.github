@@ -49,7 +49,7 @@ description = "Known credential token prefix"
 regex = '''(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}|[sr]k_live_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,})'''
 [[rules.allowlists]]
 regexes = [
-  '''(?i)(example|test|fixture|sample|placeholder|dummy|fake|xxxx|1234567890)''',
+  '''(?i)(^|[-_])(example|test|fixture|sample|placeholder|dummy|fake)([-_]|$)|xxxx|1234567890''',
 ]
 
 # AWS secret access key in an assignment. The access key ID alone is
@@ -72,7 +72,7 @@ regexes = [
 id = "database-url-password"
 keywords = ["postgres://", "postgresql://", "mysql://", "mongodb://", "mongodb+srv://", "redis://", "amqp://"]
 description = "Connection URL with embedded password"
-regex = '''(postgres|postgresql|mysql|mongodb(\+srv)?|redis|rediss|amqp)://[^/\s:'"]+:[^/\s@'"]+@'''
+regex = '''(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|rediss|amqp)://[^/\s:'"]+:[^/\s@'"]+@'''
 [[rules.allowlists]]
 regexes = [
   '''(?i)(user:pass|username:password|example|placeholder|changeme|:password@|:pass@)''',
@@ -84,7 +84,7 @@ regexes = [
 id = "private-key-material"
 keywords = ["PRIVATE KEY"]
 description = "Private key block"
-regex = '''-----BEGIN (RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----'''
+regex = '''-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----'''
 
 # Global allowlist: paths that are fixtures/vendor by construction.
 # Fingerprint-level exceptions belong in each repo's .gitleaksignore.
