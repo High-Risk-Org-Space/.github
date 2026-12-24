@@ -82,7 +82,11 @@ jobs:
         id: compare
         run: |
           set -euo pipefail
-          if [ "$(git -C src rev-parse 'HEAD^{tree}')" = "$(git -C pub rev-parse 'HEAD^{tree}')" ]; then
+          git -C pub fetch -q ../src HEAD
+          # In sync if trees match, or differ only by the caller workflow
+          # (injected into public when private lacks it).
+          diff_files=$(git -C pub diff --name-only HEAD FETCH_HEAD | grep -v '^.github/workflows/pull-pair.yml$' || true)
+          if [ -z "$diff_files" ] && git -C pub cat-file -e HEAD:.github/workflows/pull-pair.yml 2>/dev/null; then
             echo "Already in sync; nothing to publish."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -159,6 +163,9 @@ jobs:
         if: steps.compare.outputs.changed == 'true'
         env:
           TARGET_BRANCH: ${{ inputs.target_branch }}
+          PRIVATE_REPO: ${{ inputs.private_repo }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          EXTRA_BLOCKED: ${{ inputs.extra_blocked_files }}
         run: |
           set -euo pipefail
           priv_tree=$(git -C src rev-parse 'HEAD^{tree}')
@@ -167,10 +174,41 @@ jobs:
           git -C pub fetch -q ../src HEAD
           export GIT_AUTHOR_NAME=automation GIT_AUTHOR_EMAIL=automation@localhost
           export GIT_COMMITTER_NAME=automation GIT_COMMITTER_EMAIL=automation@localhost
-          new=$(git -C pub commit-tree "$priv_tree" -p HEAD \
+          # Safeguard: public must always end up with the caller workflow,
+          # even if the private tree is missing it for whatever reason.
+          export GIT_INDEX_FILE="$PWD/pub/.git/pair-index"
+          git -C pub read-tree "$priv_tree"
+          if ! git -C pub ls-files --error-unmatch .github/workflows/pull-pair.yml >/dev/null 2>&1; then
+            echo "Caller workflow missing from private tree; injecting canonical caller."
+            cat > /tmp/pull-pair.yml <<EOF
+          name: Pull private pair
+          on:
+            schedule:
+              - cron: "*/30 * * * *"
+            workflow_dispatch:
+          permissions:
+            contents: write
+          jobs:
+            pull:
+              uses: High-Risk-Org-Space/.github/.github/workflows/pull-public-pair.yml@dev
+              with:
+                private_repo: $PRIVATE_REPO
+                source_branch: $SOURCE_BRANCH
+                target_branch: $TARGET_BRANCH
+                workflow_ref: dev
+                extra_blocked_files: "$EXTRA_BLOCKED"
+              secrets:
+                read_token: \${{ secrets.PAIR_SYNC_READ_TOKEN }}
+          EOF
+            blob=$(git -C pub hash-object -w /tmp/pull-pair.yml)
+            git -C pub update-index --add --cacheinfo "100644,$blob,.github/workflows/pull-pair.yml"
+          fi
+          final_tree=$(git -C pub write-tree)
+          unset GIT_INDEX_FILE
+          new=$(git -C pub commit-tree "$final_tree" -p HEAD \
             -m "Sync public snapshot ($(date -u +%F))")
           git -C pub push -q origin "$new:refs/heads/$TARGET_BRANCH"
           git -C pub fetch -q origin "$TARGET_BRANCH"
           got=$(git -C pub rev-parse 'FETCH_HEAD^{tree}')
-          [ "$got" = "$priv_tree" ] || { echo "VERIFY FAILED: public tree $got != private tree $priv_tree"; exit 1; }
+          [ "$got" = "$final_tree" ] || { echo "VERIFY FAILED: public tree $got != snapshot tree $final_tree"; exit 1; }
           echo "Published and verified snapshot $new"
