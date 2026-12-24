@@ -9,7 +9,8 @@ name: Pull public pair
 # an org secret selected to the public pair repos (org secrets reach public
 # repos on the Free plan; they do not reach private repos). Publishing uses
 # the built-in GITHUB_TOKEN, so no write-capable token exists anywhere.
-# Caller pins this workflow by SHA and passes the same SHA as workflow_ref.
+# Caller references this workflow at @dev (latest) and passes workflow_ref: dev.
+# The run log records the exact config commit used.
 
 on:
   workflow_call:
@@ -97,6 +98,10 @@ jobs:
           path: cfg
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Record scan config commit
+        if: steps.compare.outputs.changed == 'true'
+        run: echo "Scan config commit: $(git -C cfg rev-parse HEAD)"
 
       - name: Block sensitive filenames
         if: steps.compare.outputs.changed == 'true'
