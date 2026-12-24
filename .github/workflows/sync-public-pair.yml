@@ -105,7 +105,12 @@ jobs:
       - name: Scan tree (fail-closed)
         run: |
           set -euo pipefail
-          ./gitleaks dir src --config cfg/config/gitleaks.toml --redact --exit-code 2 --no-banner
+          ignore_args=()
+          if [ -f src/.gitleaksignore ]; then
+            grep -v '^#' src/.gitleaksignore | grep -v '^$' | sed 's|^|src/|' > /tmp/gitleaksignore
+            ignore_args=(--gitleaks-ignore-path /tmp/gitleaksignore)
+          fi
+          ./gitleaks dir src --config cfg/config/gitleaks.toml "${ignore_args[@]}" --redact --exit-code 2 --no-banner
           echo "Scan clean."
 
       - name: Publish snapshot to public pair
