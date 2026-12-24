@@ -101,7 +101,8 @@ jobs:
 
       - name: Record scan config commit
         if: steps.compare.outputs.changed == 'true'
-        run: echo "Scan config commit: $(git -C cfg rev-parse HEAD)"
+        run: |
+          echo "Scan config commit: $(git -C cfg rev-parse HEAD)"
 
       - name: Block sensitive filenames
         if: steps.compare.outputs.changed == 'true'
