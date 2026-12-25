@@ -223,7 +223,7 @@ jobs:
           # repo's entire .github/workflows/ directory verbatim so GITHUB_TOKEN
           # never attempts workflow-file writes (HTTP 403) and private workflows
           # never leak to public.
-          git -C pub rm -r -q --cached --ignore-unmatch .github/workflows
+          git -C pub rm -r -f -q --cached --ignore-unmatch .github/workflows
           git -C pub ls-tree -r HEAD -- .github/workflows | git -C pub update-index --index-info
           final_tree=$(git -C pub write-tree)
           rm -f "$GIT_INDEX_FILE"
