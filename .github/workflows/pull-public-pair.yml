@@ -9,8 +9,11 @@ name: Pull public pair
 # an org secret selected to the public pair repos (org secrets reach public
 # repos on the Free plan; they do not reach private repos). Publishing uses
 # the built-in GITHUB_TOKEN, so no write-capable token exists anywhere.
-# Caller references this workflow at @dev (latest) and passes workflow_ref: dev.
-# The run log records the exact config commit used.
+#
+# Public and private `.github/workflows/` directories are kept independent:
+# private workflows are stripped before publishing and the public repo's own
+# `.github/workflows/` tree is preserved verbatim so GITHUB_TOKEN never
+# attempts workflow-file writes (which GitHub rejects with HTTP 403).
 
 on:
   workflow_call:
@@ -30,11 +33,11 @@ on:
         type: string
         default: main
       workflow_ref:
-        description: "SHA of this workflow's repo, for the scan config checkout"
+        description: "Ref or SHA of High-Risk-Org-Space/.github for the scan config checkout"
         required: true
         type: string
       extra_blocked_files:
-        description: "Space-separated repo-relative paths that must never publish"
+        description: "Space-separated repo-relative paths or directory prefixes (ending in /) that must never publish"
         required: false
         type: string
         default: ""
@@ -55,8 +58,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out this public repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.target_branch }}
           path: pub
           fetch-depth: 0
 
@@ -73,8 +77,11 @@ jobs:
             echo "add it as an org secret selected to the public pair repos."
             exit 1
           fi
-          git clone -q --depth 1 --branch "$SOURCE_BRANCH" \
-            "https://x-access-token:${READ_TOKEN}@github.com/${PRIVATE_REPO}.git" src
+          # Pass auth via transient extraheader so READ_TOKEN is never persisted in src/.git/config.
+          auth_b64=$(printf 'x-access-token:%s' "$READ_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_b64}" \
+            clone -q --depth 1 --branch "$SOURCE_BRANCH" \
+            "https://github.com/${PRIVATE_REPO}.git" src
           echo "private tree: $(git -C src rev-parse 'HEAD^{tree}')"
           echo "public tree:  $(git -C pub rev-parse 'HEAD^{tree}')"
 
@@ -82,10 +89,10 @@ jobs:
         id: compare
         run: |
           set -euo pipefail
-          # In sync if trees match ignoring the caller workflow, which is
-          # always rewritten canonically into the public snapshot.
-          src_list=$(git -C src ls-tree -r HEAD | grep -v '.github/workflows/pull-pair.yml$' || true)
-          pub_list=$(git -C pub ls-tree -r HEAD | grep -v '.github/workflows/pull-pair.yml$' || true)
+          # In sync if trees match ignoring .github/workflows/, which always
+          # stays owned by the public repo (GITHUB_TOKEN cannot modify workflows).
+          src_list=$(git -C src ls-tree -r HEAD | grep -v $'\t\\.github/workflows/' || true)
+          pub_list=$(git -C pub ls-tree -r HEAD | grep -v $'\t\\.github/workflows/' || true)
           if [ "$src_list" = "$pub_list" ] && git -C pub cat-file -e HEAD:.github/workflows/pull-pair.yml 2>/dev/null; then
             echo "Already in sync; nothing to publish."
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -95,7 +102,7 @@ jobs:
 
       - name: Check out scan config at pinned ref
         if: steps.compare.outputs.changed == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: High-Risk-Org-Space/.github
           ref: ${{ inputs.workflow_ref }}
@@ -114,21 +121,38 @@ jobs:
           EXTRA_BLOCKED: ${{ inputs.extra_blocked_files }}
         run: |
           set -euo pipefail
+          set -f  # disable glob expansion for EXTRA_BLOCKED
           files=$(git -C src ls-files)
           fail=0
           while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            # Private workflows are stripped before publish, so skip them here.
+            case "$f" in
+              .github/workflows/*) continue ;;
+              .ssh/*|*/.ssh/*|.aws/*|*/.aws/*)
+                echo "BLOCK: $f"; fail=1; continue ;;
+            esac
             base=$(basename "$f")
             case "$base" in
               .env|.env.*)
                 [ "$base" = ".env.example" ] || { echo "BLOCK: $f"; fail=1; } ;;
-              *.pem|*.key|*.p12|*.pfx|*.keystore|id_rsa*|id_ed25519*|id_ecdsa*|credentials*.json)
+              *.pem|*.key|*.p8|*.p12|*.pfx|*.jks|*.keystore|*.kdbx|*.tfvars|*.token|.npmrc|.pypirc|.netrc|id_rsa*|id_ed25519*|id_ecdsa*|id_dsa*|credentials*.json)
                 echo "BLOCK: $f"; fail=1 ;;
             esac
           done <<< "$files"
           for extra in $EXTRA_BLOCKED; do
-            if printf '%s\n' "$files" | grep -qx "$extra"; then
-              echo "BLOCK: $extra (extra_blocked_files)"; fail=1
-            fi
+            case "$extra" in
+              */)
+                if printf '%s\n' "$files" | grep -q "^${extra}"; then
+                  echo "BLOCK: $extra (extra_blocked_files directory prefix)"; fail=1
+                fi
+                ;;
+              *)
+                if printf '%s\n' "$files" | grep -qxF "$extra"; then
+                  echo "BLOCK: $extra (extra_blocked_files)"; fail=1
+                fi
+                ;;
+            esac
           done
           [ "$fail" = 0 ] || { echo "Sensitive filenames present; not publishing."; exit 1; }
           echo "Filename check clean."
@@ -153,8 +177,13 @@ jobs:
           set -euo pipefail
           ignore_args=()
           if [ -f src/.gitleaksignore ]; then
-            grep -v '^#' src/.gitleaksignore | grep -v '^$' | sed 's|^|src/|' > /tmp/gitleaksignore
-            ignore_args=(--gitleaks-ignore-path /tmp/gitleaksignore)
+            grep -v '^[[:space:]]*#' src/.gitleaksignore | grep -v '^[[:space:]]*$' | sed 's|^|src/|' > /tmp/gitleaksignore || true
+            ignore_count=$(wc -l < /tmp/gitleaksignore)
+            echo "Active src/.gitleaksignore entries: ${ignore_count}"
+            if [ "$ignore_count" -gt 0 ]; then
+              cat /tmp/gitleaksignore
+              ignore_args=(--gitleaks-ignore-path /tmp/gitleaksignore)
+            fi
           fi
           ./gitleaks dir src --config cfg/config/gitleaks.toml "${ignore_args[@]}" --redact --exit-code 2 --no-banner
           echo "Scan clean."
@@ -163,52 +192,30 @@ jobs:
         if: steps.compare.outputs.changed == 'true'
         env:
           TARGET_BRANCH: ${{ inputs.target_branch }}
-          PRIVATE_REPO: ${{ inputs.private_repo }}
-          SOURCE_BRANCH: ${{ inputs.source_branch }}
-          EXTRA_BLOCKED: ${{ inputs.extra_blocked_files }}
         run: |
           set -euo pipefail
+          if ! git -C pub cat-file -e HEAD:.github/workflows/pull-pair.yml 2>/dev/null; then
+            echo "ERROR: public repo is missing .github/workflows/pull-pair.yml on $TARGET_BRANCH."
+            echo "GITHUB_TOKEN cannot create workflow files; commit pull-pair.yml once on $TARGET_BRANCH first."
+            exit 1
+          fi
           priv_tree=$(git -C src rev-parse 'HEAD^{tree}')
           # Bring private objects in without referencing private history:
           # the snapshot commit's only parent is the previous public tip.
           git -C pub fetch -q ../src HEAD
           export GIT_AUTHOR_NAME=automation GIT_AUTHOR_EMAIL=automation@localhost
           export GIT_COMMITTER_NAME=automation GIT_COMMITTER_EMAIL=automation@localhost
-          # Safeguard: public always ends up with the canonical caller
-          # workflow, whether private is missing it or has a malformed one.
           export GIT_INDEX_FILE="$PWD/pub/.git/pair-index"
+          rm -f "$GIT_INDEX_FILE"
           git -C pub read-tree "$priv_tree"
-          if git -C pub cat-file -e HEAD:.github/workflows/pull-pair.yml 2>/dev/null; then
-            # Preserve public caller exactly: GITHUB_TOKEN cannot push
-            # workflow-file changes, and private copy may be missing/malformed.
-            echo "Preserving public caller workflow in snapshot."
-            blob=$(git -C pub rev-parse HEAD:.github/workflows/pull-pair.yml)
-            git -C pub update-index --add --cacheinfo "100644,$blob,.github/workflows/pull-pair.yml"
-          else
-            echo "No public caller yet; injecting canonical caller (bootstrap)."
-            printf '%s\n' \
-              'name: Pull private pair' \
-              'on:' \
-              '  schedule:' \
-              '    - cron: "*/30 * * * *"' \
-              '  workflow_dispatch:' \
-              'permissions:' \
-              '  contents: write' \
-              'jobs:' \
-              '  pull:' \
-              '    uses: High-Risk-Org-Space/.github/.github/workflows/pull-public-pair.yml@dev' \
-              '    with:' \
-              "      private_repo: $PRIVATE_REPO" \
-              "      source_branch: $SOURCE_BRANCH" \
-              "      target_branch: $TARGET_BRANCH" \
-              '      workflow_ref: dev' \
-              "      extra_blocked_files: \"$EXTRA_BLOCKED\"" \
-              '    secrets:' \
-              '      read_token: ${{ secrets.PAIR_SYNC_READ_TOKEN }}' > /tmp/pull-pair.yml
-            blob=$(git -C pub hash-object -w /tmp/pull-pair.yml)
-            git -C pub update-index --add --cacheinfo "100644,$blob,.github/workflows/pull-pair.yml"
-          fi
+          # Strip any private .github/workflows/* entries and preserve the public
+          # repo's entire .github/workflows/ directory verbatim so GITHUB_TOKEN
+          # never attempts workflow-file writes (HTTP 403) and private workflows
+          # never leak to public.
+          git -C pub rm -r -q --cached --ignore-unmatch .github/workflows
+          git -C pub ls-tree -r HEAD -- .github/workflows | git -C pub update-index --index-info
           final_tree=$(git -C pub write-tree)
+          rm -f "$GIT_INDEX_FILE"
           unset GIT_INDEX_FILE
           new=$(git -C pub commit-tree "$final_tree" -p HEAD \
             -m "Sync public snapshot ($(date -u +%F))")

@@ -31,9 +31,9 @@ regexes = [
 # Personal mailbox addresses in code/docs. Test/example addresses are fine.
 [[rules]]
 id = "personal-email"
-keywords = ["gmail", "hotmail", "outlook", "yahoo", "icloud"]
+keywords = ["gmail", "hotmail", "outlook", "yahoo", "icloud", "proton.me", "protonmail", "fastmail"]
 description = "Personal email address"
-regex = '''[A-Za-z0-9._%+-]+@(?:hotmail|outlook|gmail|yahoo|icloud|live|msn)\.(?:com|com\.au|net|org)'''
+regex = '''[A-Za-z0-9._%+-]+@(?:hotmail|outlook|gmail|yahoo|icloud|live|msn|proton|protonmail|fastmail)\.(?:com|com\.au|net|org|me)'''
 [[rules.allowlists]]
 regexes = [
   '''(?i)^(your[-_.]?(e-?mail|name|address)|example|test|fixture|sample|demo|placeholder|someone|user|name|john|jane|foo|bar)[-_.a-z0-9]*@''',
@@ -70,7 +70,7 @@ regexes = [
 # GitHub leaves off by default; block locally regardless of host.
 [[rules]]
 id = "database-url-password"
-keywords = ["postgres://", "postgresql://", "mysql://", "mongodb://", "mongodb+srv://", "redis://", "amqp://"]
+keywords = ["postgres://", "postgresql://", "mysql://", "mongodb://", "mongodb+srv://", "redis://", "rediss://", "amqp://"]
 description = "Connection URL with embedded password"
 regex = '''(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|rediss|amqp)://[^/\s:'"]+:[^/\s@'"]+@'''
 [[rules.allowlists]]
@@ -85,6 +85,17 @@ id = "private-key-material"
 keywords = ["PRIVATE KEY"]
 description = "Private key block"
 regex = '''-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----'''
+
+# Tailscale MagicDNS hostnames (*.tail<hex>.ts.net) for private homelab endpoints.
+[[rules]]
+id = "tailscale-ts-net"
+keywords = [".ts.net"]
+description = "Tailscale tailnet MagicDNS hostname"
+regex = '''[a-z0-9][a-z0-9-]*\.tail[a-f0-9]+\.ts\.net'''
+[[rules.allowlists]]
+regexes = [
+  '''(?i)(example|sample|placeholder|my-host|demo)\.tail[a-f0-9]+\.ts\.net''',
+]
 
 # Global allowlist: paths that are fixtures/vendor by construction.
 # Fingerprint-level exceptions belong in each repo's .gitleaksignore.
