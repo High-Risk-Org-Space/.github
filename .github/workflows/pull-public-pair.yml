@@ -44,6 +44,13 @@ on:
     secrets:
       read_token:
         required: false
+    outputs:
+      changed:
+        description: "'true' if a new snapshot commit was published, 'false' if already in sync"
+        value: ${{ jobs.pull.outputs.changed }}
+      snapshot_sha:
+        description: "Commit SHA published to target_branch (empty if already in sync)"
+        value: ${{ jobs.pull.outputs.snapshot_sha }}
 
 permissions:
   contents: write
@@ -56,6 +63,9 @@ jobs:
   pull:
     runs-on: ubuntu-slim
     timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+      snapshot_sha: ${{ steps.publish.outputs.snapshot_sha }}
     steps:
       - name: Check out this public repo
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -189,6 +199,7 @@ jobs:
           echo "Scan clean."
 
       - name: Publish snapshot and verify
+        id: publish
         if: steps.compare.outputs.changed == 'true'
         env:
           TARGET_BRANCH: ${{ inputs.target_branch }}
@@ -223,4 +234,5 @@ jobs:
           git -C pub fetch -q origin "$TARGET_BRANCH"
           got=$(git -C pub rev-parse 'FETCH_HEAD^{tree}')
           [ "$got" = "$final_tree" ] || { echo "VERIFY FAILED: public tree $got != snapshot tree $final_tree"; exit 1; }
+          echo "snapshot_sha=$new" >> "$GITHUB_OUTPUT"
           echo "Published and verified snapshot $new"
