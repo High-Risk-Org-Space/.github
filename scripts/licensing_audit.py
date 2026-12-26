@@ -212,7 +212,11 @@ def extract_copyright_lines(text: str) -> list[str]:
     return found
 
 
-def load_allowlist(allowlist_path: str | None, tool_warnings: list[str]) -> dict[str, Any]:
+def load_allowlist(
+    allowlist_path: str | None,
+    tool_warnings: list[str],
+    root: Path | None = None,
+) -> dict[str, Any]:
     data: dict[str, Any] = {
         "paths": [],
         "packages": [],
@@ -222,6 +226,8 @@ def load_allowlist(allowlist_path: str | None, tool_warnings: list[str]) -> dict
     if not allowlist_path:
         return data
     path = Path(allowlist_path)
+    if not path.is_absolute() and root is not None:
+        path = root / path
     if not path.is_file():
         tool_warnings.append(f"Allowlist file not found: {allowlist_path}")
         return data
@@ -1053,12 +1059,7 @@ def run_audit(
         output_rel = None
 
     tool_warnings: list[str] = []
-    resolved_allowlist = allowlist_path
-    if allowlist_path and not Path(allowlist_path).is_absolute():
-        candidate = root / allowlist_path
-        if candidate.is_file() or not Path(allowlist_path).is_file():
-            resolved_allowlist = str(candidate)
-    allowlist = load_allowlist(resolved_allowlist or None, tool_warnings)
+    allowlist = load_allowlist(allowlist_path or None, tool_warnings, root=root)
     files = iter_repo_files(root, output_rel)
 
     root_license_files, subfolder_licenses = scan_license_files(root, files, allowlist)

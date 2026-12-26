@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -225,6 +226,44 @@ class TestAuditWorkflow(unittest.TestCase):
             self.assertEqual(report_allowed["counts"]["unknown_count"], 0)
             self.assertEqual(report_allowed["counts"]["copyleft_count"], 0)
             self.assertEqual(report_allowed["counts"]["allowlisted_count"], 2)
+
+    def test_relative_allowlist_from_outside_root(self) -> None:
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as target:
+            outer_path = Path(outer)
+            root = Path(target)
+            (root / "LICENSE").write_text(MIT_TEXT, encoding="utf-8")
+            (root / "vendor").mkdir()
+            (root / "vendor" / "COPYING").write_text(GPL3_TEXT, encoding="utf-8")
+            (root / "allowlist.json").write_text(
+                json.dumps({"paths": ["vendor/COPYING"]}),
+                encoding="utf-8",
+            )
+            # Put a misleading empty allowlist in cwd (outer) to prove root wins.
+            (outer_path / "allowlist.json").write_text(
+                json.dumps({"paths": []}),
+                encoding="utf-8",
+            )
+
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(outer_path)
+                report = la.run_audit(
+                    root=root,
+                    fail_on="copyleft",
+                    allowlist_path="allowlist.json",
+                )
+            finally:
+                os.chdir(prev_cwd)
+
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["counts"]["copyleft_count"], 0)
+            self.assertEqual(report["counts"]["allowlisted_count"], 1)
+            self.assertEqual(report["tool_warnings"], [])
+
+            warnings: list[str] = []
+            loaded = la.load_allowlist("allowlist.json", warnings, root=root)
+            self.assertEqual(loaded["paths"], ["vendor/COPYING"])
+            self.assertEqual(warnings, [])
 
     def test_changelog_diff_and_github_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

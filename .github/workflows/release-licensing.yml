@@ -143,9 +143,6 @@ on:
         description: "Path to generated Markdown summary file"
         value: ${{ jobs.audit.outputs.summary_path }}
 
-permissions:
-  contents: read
-
 jobs:
   audit:
     name: Release Licensing Audit
