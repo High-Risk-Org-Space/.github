@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -32,6 +33,8 @@ except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
 SCHEMA_VERSION = 1
+SPDX_DATA_REF = "v3.26.0"
+SPDX_TEXT_URL_TEMPLATE = "https://raw.githubusercontent.com/spdx/license-list-data/{ref}/text/{spdx_id}.txt"
 
 SKIP_DIRS = {
     ".git",
@@ -1370,8 +1373,207 @@ def build_obligations_checklist(all_licenses: set[str]) -> list[str]:
     return items
 
 
-def render_notices_markdown(report: dict[str, Any]) -> str:
+def _sanitize_rel_path(rel_path: str) -> str:
+    """Convert a repo-relative path into a flat, filesystem-safe filename."""
+    parts = [p for p in rel_path.replace("\\", "/").split("/") if p and p not in {".", ".."}]
+    sanitized = [re.sub(r"[^A-Za-z0-9._-]", "_", p) for p in parts]
+    return "__".join(sanitized) if sanitized else "license_file"
+
+
+def _fetch_text_url(url: str, timeout: float = 5.0) -> tuple[str | None, int | None, str | None]:
+    """Fetch a UTF-8 text document via stdlib urllib. Returns (text, status_code, error)."""
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "release-licensing-audit/1.0 (stdlib)"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+        return raw.decode("utf-8", errors="replace"), 200, None
+    except urllib.error.HTTPError as exc:
+        return None, exc.code, f"HTTP {exc.code}: {exc.reason}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return None, None, str(exc)
+
+
+def _fetch_spdx_license_text(
+    spdx_id: str,
+    timeout: float = 5.0,
+) -> tuple[str | None, str | None, str | None]:
+    """Fetch canonical SPDX full license text from spdx/license-list-data (v3.26.0, fallback main)."""
+    encoded = urllib.parse.quote(spdx_id, safe="")
+    primary_url = SPDX_TEXT_URL_TEMPLATE.format(ref=SPDX_DATA_REF, spdx_id=encoded)
+    text, status, err = _fetch_text_url(primary_url, timeout=timeout)
+    if text is not None:
+        return text, primary_url, None
+    if status == 404:
+        fallback_url = SPDX_TEXT_URL_TEMPLATE.format(ref="main", spdx_id=encoded)
+        fb_text, _fb_status, fb_err = _fetch_text_url(fallback_url, timeout=timeout)
+        if fb_text is not None:
+            return fb_text, fallback_url, None
+        return None, fallback_url, f"v3.26.0 returned 404; main fallback failed: {fb_err}"
+    return None, primary_url, err
+
+
+def _source_pointer_for_ref(ref: str) -> str:
+    """Return a clean upstream Source: URL/pointer for a component reference."""
+    if ref.startswith("python:"):
+        pkg = ref[len("python:") :].split("@", 1)[0].strip()
+        if pkg:
+            return f"https://pypi.org/project/{urllib.parse.quote(pkg, safe='')}/"
+    if ref.startswith("node:"):
+        pkg = ref[len("node:") :].split("@", 1)[0].strip()
+        if pkg:
+            return f"https://www.npmjs.com/package/{urllib.parse.quote(pkg, safe='@')}"
+    if ref.startswith("go:"):
+        mod = ref[len("go:") :].split("@", 1)[0].strip()
+        if mod and "." in mod.split("/")[0]:
+            return f"https://{mod}"
+    if ref.startswith("rust:"):
+        crate = ref[len("rust:") :].split("@", 1)[0].strip()
+        if crate:
+            return f"https://crates.io/crates/{urllib.parse.quote(crate, safe='')}"
+    return ref
+
+
+def build_license_bundle(
+    *,
+    root: Path,
+    out_dir: Path,
+    triggered_templates: list[dict[str, Any]],
+    root_license_files: list[dict[str, Any]],
+    subfolder_licenses: list[dict[str, Any]],
+    manual_review_required: list[dict[str, Any]],
+    bundle_texts: bool,
+    bundle_custom: bool,
+    tool_warnings: list[str],
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Assemble self-contained LICENSES/ directory and BUNDLE_MANIFEST.json."""
+    licenses_dir = out_dir / "LICENSES"
+    if bundle_texts or bundle_custom:
+        licenses_dir.mkdir(parents=True, exist_ok=True)
+
+    files_map: dict[str, dict[str, Any]] = {}
+    errors: list[dict[str, Any]] = []
+    spdx_links: dict[str, str] = {}
+    notice_links: dict[str, str] = {}
+    custom_links: dict[str, str] = {}
+
+    if bundle_texts:
+        for tpl in triggered_templates:
+            spdx_id = tpl["spdx_id"]
+            text, used_url, err = _fetch_spdx_license_text(spdx_id, timeout=timeout)
+            if text is not None:
+                dest_file = licenses_dir / f"{spdx_id}.txt"
+                data = text.encode("utf-8")
+                dest_file.write_bytes(data)
+                rel_out = f"LICENSES/{spdx_id}.txt"
+                files_map[rel_out] = {
+                    "kind": "spdx-text",
+                    "spdx_id": spdx_id,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "bytes": len(data),
+                    "source_url": used_url,
+                    "covered": list(tpl["sources"]),
+                }
+                spdx_links[spdx_id] = rel_out
+            else:
+                msg = f"Failed to fetch SPDX license text for {spdx_id}: {err or 'unknown error'}"
+                tool_warnings.append(msg)
+                errors.append(
+                    {
+                        "kind": "spdx-text",
+                        "spdx_id": spdx_id,
+                        "source_url": used_url,
+                        "error": err or "unknown error",
+                        "covered": list(tpl["sources"]),
+                    }
+                )
+
+    if bundle_custom:
+        for entry in root_license_files + subfolder_licenses:
+            if entry.get("role") != "notice":
+                continue
+            src_rel = entry["path"]
+            src_file = root / src_rel
+            if not src_file.is_file():
+                continue
+            dest_name = _sanitize_rel_path(src_rel)
+            dest_file = licenses_dir / "NOTICES" / dest_name
+            dest_file.parent.mkdir(parents=True, exist_ok=True)
+            data = src_file.read_bytes()
+            dest_file.write_bytes(data)
+            rel_out = f"LICENSES/NOTICES/{dest_name}"
+            files_map[rel_out] = {
+                "kind": "notice",
+                "spdx_id": None,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "bytes": len(data),
+                "source_path": src_rel,
+                "covered": [src_rel],
+            }
+            notice_links[src_rel] = rel_out
+
+        copied_custom: set[str] = set()
+        for item in manual_review_required:
+            if item.get("scope") not in {"root", "subfolder"}:
+                continue
+            src_rel = item["path"]
+            if src_rel in copied_custom:
+                continue
+            src_file = root / src_rel
+            if not src_file.is_file():
+                continue
+            copied_custom.add(src_rel)
+            dest_name = _sanitize_rel_path(src_rel)
+            dest_file = licenses_dir / "custom" / dest_name
+            dest_file.parent.mkdir(parents=True, exist_ok=True)
+            data = src_file.read_bytes()
+            dest_file.write_bytes(data)
+            rel_out = f"LICENSES/custom/{dest_name}"
+            files_map[rel_out] = {
+                "kind": "custom",
+                "spdx_id": item.get("license"),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "bytes": len(data),
+                "source_path": src_rel,
+                "covered": [src_rel],
+            }
+            custom_links[src_rel] = rel_out
+
+    manifest_path = out_dir / "BUNDLE_MANIFEST.json"
+    manifest: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "bundle_texts_enabled": bundle_texts,
+        "bundle_custom_enabled": bundle_custom,
+        "spdx_data_ref": SPDX_DATA_REF,
+        "file_count": len(files_map),
+        "error_count": len(errors),
+        "files": {k: files_map[k] for k in sorted(files_map)},
+        "errors": errors,
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "licenses_dir": str(licenses_dir) if (bundle_texts or bundle_custom) else "",
+        "manifest_path": str(manifest_path),
+        "manifest": manifest,
+        "spdx_links": spdx_links,
+        "notice_links": notice_links,
+        "custom_links": custom_links,
+    }
+
+
+def render_notices_markdown(
+    report: dict[str, Any],
+    bundle_info: dict[str, Any] | None = None,
+) -> str:
     """Render deterministic template-based THIRD_PARTY_NOTICES.md (no volatile timestamps)."""
+    spdx_links = bundle_info.get("spdx_links", {}) if bundle_info else {}
+    notice_links = bundle_info.get("notice_links", {}) if bundle_info else {}
+    custom_links = bundle_info.get("custom_links", {}) if bundle_info else {}
+
     lines: list[str] = [
         "# Third-Party Notices",
         "",
@@ -1393,6 +1595,9 @@ def render_notices_markdown(report: dict[str, Any]) -> str:
                 flags.append("include full text in release")
             lines.append(f"### {tpl['spdx_id']} — {tpl['name']} ({', '.join(flags)})")
             lines.append("")
+            local_text_link = spdx_links.get(tpl["spdx_id"])
+            if local_text_link:
+                lines.append(f"- Bundled license text: [{local_text_link}]({local_text_link})")
             lines.append(f"- Canonical SPDX URL: {tpl['spdx_url']}")
             lines.append(f"- Triggered in: `{', '.join(tpl['scopes'])}`")
             sources_preview = tpl["sources"][:12]
@@ -1401,6 +1606,13 @@ def render_notices_markdown(report: dict[str, Any]) -> str:
             if extra > 0:
                 source_str += f", ... (+{extra} more)"
             lines.append(f"- Affected paths/packages: {source_str}")
+            if tpl["requires_source_offer"] or is_copyleft(tpl["spdx_id"]):
+                pointer = (
+                    _source_pointer_for_ref(tpl["sources"][0])
+                    if tpl["sources"]
+                    else tpl["spdx_url"]
+                )
+                lines.append(f"Source: {pointer}")
             lines.append("- Required actions:")
             for action in tpl["required_actions"]:
                 lines.append(f"  - {action}")
@@ -1415,13 +1627,15 @@ def render_notices_markdown(report: dict[str, Any]) -> str:
     if manual_review:
         lines.extend(
             [
-                "| Scope | Path / Package | Detected License | Reason |",
-                "| --- | --- | --- | --- |",
+                "| Scope | Path / Package | Detected License | Bundled Copy | Reason |",
+                "| --- | --- | --- | --- | --- |",
             ]
         )
         for item in manual_review:
+            custom_link = custom_links.get(item["path"])
+            bundled_cell = f"[{custom_link}]({custom_link})" if custom_link else "-"
             lines.append(
-                f"| {item['scope']} | `{item['path']}` | `{item['license']}` | {item['reason']} |"
+                f"| {item['scope']} | `{item['path']}` | `{item['license']}` | {bundled_cell} | {item['reason']} |"
             )
     else:
         lines.append("- No custom or unrecognized licenses require manual review.")
@@ -1433,8 +1647,8 @@ def render_notices_markdown(report: dict[str, Any]) -> str:
     if combined_files:
         lines.extend(
             [
-                "| Scope | Path | License | Role | Copyright | Flags |",
-                "| --- | --- | --- | --- | --- | --- |",
+                "| Scope | Path | License | Role | Copyright | Bundled File | Flags |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for scope, entry in combined_files:
@@ -1447,8 +1661,24 @@ def render_notices_markdown(report: dict[str, Any]) -> str:
                 flags_list.append("allowlisted")
             flags_str = ", ".join(flags_list) if flags_list else "-"
             cp_str = "; ".join(entry["copyright"]) if entry["copyright"] else "-"
+            bundled_link = ""
+            if entry["role"] == "notice" and entry["path"] in notice_links:
+                lnk = notice_links[entry["path"]]
+                bundled_link = f"[{lnk}]({lnk})"
+            elif entry["path"] in custom_links:
+                lnk = custom_links[entry["path"]]
+                bundled_link = f"[{lnk}]({lnk})"
+            elif entry["role"] == "license":
+                matched_ids, _ = match_template_ids(entry["license"])
+                linked = [
+                    f"[{spdx_links[sid]}]({spdx_links[sid]})"
+                    for sid in matched_ids
+                    if sid in spdx_links
+                ]
+                bundled_link = ", ".join(linked)
+            bundled_cell = bundled_link if bundled_link else "-"
             lines.append(
-                f"| {scope} | `{entry['path']}` | **{entry['license']}** | {entry['role']} | {cp_str} | {flags_str} |"
+                f"| {scope} | `{entry['path']}` | **{entry['license']}** | {entry['role']} | {cp_str} | {bundled_cell} | {flags_str} |"
             )
     else:
         lines.append("- No root, subfolder, or vendored license/notice files detected.")
@@ -1496,6 +1726,10 @@ def render_notices_markdown(report: dict[str, Any]) -> str:
     lines.append(f"- Third-party copyleft (active): **{counts['third_party_copyleft_count']}**")
     lines.append(f"- Unknown (active): **{counts['unknown_count']}**")
     lines.append(f"- Unresolved dependencies: **{counts['unresolved_count']}**")
+    if bundle_info:
+        lines.append(
+            f"- Bundled license files: **{bundle_info['manifest']['file_count']}** (errors: **{bundle_info['manifest']['error_count']}**)"
+        )
     lines.append("")
     return "\n".join(lines)
 
@@ -1619,6 +1853,8 @@ def run_audit(
     scan_spdx_headers_flag: bool = True,
     resolve_registry: bool = False,
     include_changelog: bool = True,
+    bundle_texts: bool = True,
+    bundle_custom: bool = True,
     github_output_path: str = "",
 ) -> dict[str, Any]:
     root = root.resolve()
@@ -1719,6 +1955,18 @@ def run_audit(
         "allowlist_path": allowlist_path,
     }
 
+    bundle_info = build_license_bundle(
+        root=root,
+        out_dir=out_dir,
+        triggered_templates=triggered_templates,
+        root_license_files=root_license_files,
+        subfolder_licenses=subfolder_licenses,
+        manual_review_required=manual_review_required,
+        bundle_texts=bundle_texts,
+        bundle_custom=bundle_custom,
+        tool_warnings=tool_warnings,
+    )
+
     notices_target = Path(notices_path)
     if not notices_target.is_absolute():
         notices_target = root / notices_path
@@ -1726,9 +1974,15 @@ def run_audit(
         notices_target.read_text(encoding="utf-8") if notices_target.is_file() else None
     )
 
-    new_notices = render_notices_markdown(report)
+    new_notices = render_notices_markdown(report, bundle_info=bundle_info)
     changed = previous_notices != new_notices
     report["changed"] = changed
+    report["bundle"] = {
+        "licenses_dir": bundle_info["licenses_dir"],
+        "manifest_path": bundle_info["manifest_path"],
+        "file_count": bundle_info["manifest"]["file_count"],
+        "error_count": bundle_info["manifest"]["error_count"],
+    }
 
     out_notices_file = out_dir / Path(notices_path).name
     out_report_file = out_dir / Path(report_path).name
@@ -1762,6 +2016,8 @@ def run_audit(
         "report_path": str(out_report_file),
         "changelog_path": changelog_out_str,
         "summary_path": str(out_summary_file),
+        "licenses_dir": bundle_info["licenses_dir"],
+        "bundle_manifest_path": bundle_info["manifest_path"],
         "passed": str(report["passed"]).lower(),
     }
     report["outputs"] = outputs
@@ -1843,6 +2099,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write licensing changelog snippet (true/false)",
     )
     parser.add_argument(
+        "--bundle-texts",
+        type=parse_bool,
+        default=True,
+        help="Fetch canonical SPDX full license texts into LICENSES/<SPDX-ID>.txt (true/false)",
+    )
+    parser.add_argument(
+        "--bundle-custom",
+        type=parse_bool,
+        default=True,
+        help="Copy NOTICE* files to LICENSES/NOTICES/ and custom/unrecognized license files to LICENSES/custom/ (true/false)",
+    )
+    parser.add_argument(
         "--github-output",
         default="",
         help="Optional path to append GITHUB_OUTPUT key=value pairs",
@@ -1864,6 +2132,8 @@ def main(argv: list[str] | None = None) -> int:
         scan_spdx_headers_flag=args.scan_spdx_headers,
         resolve_registry=args.resolve_registry,
         include_changelog=args.include_changelog,
+        bundle_texts=args.bundle_texts,
+        bundle_custom=args.bundle_custom,
         github_output_path=args.github_output,
     )
     if not report["passed"]:
