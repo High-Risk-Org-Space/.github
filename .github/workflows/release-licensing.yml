@@ -1,0 +1,350 @@
+name: Release Licensing Audit
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to check out in the calling repository (defaults to triggering ref)"
+        required: false
+        type: string
+        default: ""
+      target_branch:
+        description: "Branch to commit/PR notice updates against (defaults to current ref_name)"
+        required: false
+        type: string
+        default: ""
+      notices_path:
+        description: "Path to existing/destination third-party notices file in the repo"
+        required: false
+        type: string
+        default: "THIRD_PARTY_NOTICES.md"
+      report_path:
+        description: "JSON report filename written inside output_dir"
+        required: false
+        type: string
+        default: "licensing-report.json"
+      changelog_path:
+        description: "Licensing changelog snippet filename written inside output_dir"
+        required: false
+        type: string
+        default: "CHANGELOG_LICENSING.md"
+      output_dir:
+        description: "Directory for generated licensing audit artifacts"
+        required: false
+        type: string
+        default: "dist/licensing"
+      fail_on:
+        description: "Comma-separated failure policy: none | missing_root | unknown | copyleft"
+        required: false
+        type: string
+        default: "none"
+      allowlist_path:
+        description: "Optional JSON allowlist file path relative to repo root"
+        required: false
+        type: string
+        default: ""
+      scan_dependencies:
+        description: "Scan lightweight dependency metadata (Node, Python, Go, Rust)"
+        required: false
+        type: boolean
+        default: true
+      scan_spdx_headers:
+        description: "Scan SPDX-License-Identifier headers in text source files"
+        required: false
+        type: boolean
+        default: true
+      upload_artifact:
+        description: "Upload generated licensing files as a workflow artifact"
+        required: false
+        type: boolean
+        default: true
+      artifact_name:
+        description: "Workflow artifact name when upload_artifact is true"
+        required: false
+        type: string
+        default: "release-licensing"
+      release_tag:
+        description: "If set, attach generated files to this GitHub release tag (requires contents: write)"
+        required: false
+        type: string
+        default: ""
+      commit_mode:
+        description: "Notice update mode: none | commit | pr (commit/pr require contents: write; pr also requires pull-requests: write)"
+        required: false
+        type: string
+        default: "none"
+      pr_branch:
+        description: "Branch name used when commit_mode is pr"
+        required: false
+        type: string
+        default: "chore/update-third-party-notices"
+      commit_message:
+        description: "Commit message used when commit_mode is commit or pr"
+        required: false
+        type: string
+        default: "chore: update third-party license notices"
+      write_summary:
+        description: "Write concise Markdown summary to GITHUB_STEP_SUMMARY"
+        required: false
+        type: boolean
+        default: true
+      comment_pr:
+        description: "Post/update licensing summary comment on pull_request events (requires pull-requests: write)"
+        required: false
+        type: boolean
+        default: false
+      include_changelog:
+        description: "Generate licensing changelog snippet"
+        required: false
+        type: boolean
+        default: true
+      runner:
+        description: "GitHub-hosted runner label"
+        required: false
+        type: string
+        default: "ubuntu-latest"
+      workflow_repo_ref:
+        description: "Ref or SHA of High-Risk-Org-Space/.github to fetch scripts/licensing_audit.py from"
+        required: false
+        type: string
+        default: "dev"
+    outputs:
+      has_findings:
+        description: "'true' if copyleft, unknown, or missing root license findings exist"
+        value: ${{ jobs.audit.outputs.has_findings }}
+      changed:
+        description: "'true' if generated notices differ from existing notices_path"
+        value: ${{ jobs.audit.outputs.changed }}
+      root_license:
+        description: "Detected root repository license identifier or MISSING"
+        value: ${{ jobs.audit.outputs.root_license }}
+      subfolder_license_count:
+        description: "Number of subfolder/vendored license or notice files found"
+        value: ${{ jobs.audit.outputs.subfolder_license_count }}
+      dependency_count:
+        description: "Number of dependency entries scanned"
+        value: ${{ jobs.audit.outputs.dependency_count }}
+      copyleft_count:
+        description: "Number of non-allowlisted copyleft findings"
+        value: ${{ jobs.audit.outputs.copyleft_count }}
+      unknown_count:
+        description: "Number of non-allowlisted unknown license findings"
+        value: ${{ jobs.audit.outputs.unknown_count }}
+      notices_path:
+        description: "Path to generated notices Markdown file"
+        value: ${{ jobs.audit.outputs.notices_path }}
+      report_path:
+        description: "Path to generated JSON report"
+        value: ${{ jobs.audit.outputs.report_path }}
+      changelog_path:
+        description: "Path to generated licensing changelog snippet"
+        value: ${{ jobs.audit.outputs.changelog_path }}
+      summary_path:
+        description: "Path to generated Markdown summary file"
+        value: ${{ jobs.audit.outputs.summary_path }}
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Release Licensing Audit
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    outputs:
+      has_findings: ${{ steps.audit.outputs.has_findings }}
+      changed: ${{ steps.audit.outputs.changed }}
+      root_license: ${{ steps.audit.outputs.root_license }}
+      subfolder_license_count: ${{ steps.audit.outputs.subfolder_license_count }}
+      dependency_count: ${{ steps.audit.outputs.dependency_count }}
+      copyleft_count: ${{ steps.audit.outputs.copyleft_count }}
+      unknown_count: ${{ steps.audit.outputs.unknown_count }}
+      notices_path: ${{ steps.audit.outputs.notices_path }}
+      report_path: ${{ steps.audit.outputs.report_path }}
+      changelog_path: ${{ steps.audit.outputs.changelog_path }}
+      summary_path: ${{ steps.audit.outputs.summary_path }}
+    steps:
+      - name: Check out target repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          path: target
+          fetch-depth: 1
+          persist-credentials: ${{ inputs.commit_mode != 'none' }}
+
+      - name: Check out licensing audit script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: High-Risk-Org-Space/.github
+          ref: ${{ inputs.workflow_repo_ref }}
+          path: workflow-repo
+          fetch-depth: 1
+          sparse-checkout: |
+            scripts/licensing_audit.py
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Run licensing audit
+        id: audit
+        env:
+          NOTICES_PATH: ${{ inputs.notices_path }}
+          REPORT_PATH: ${{ inputs.report_path }}
+          CHANGELOG_PATH: ${{ inputs.changelog_path }}
+          OUTPUT_DIR: ${{ inputs.output_dir }}
+          FAIL_ON: ${{ inputs.fail_on }}
+          ALLOWLIST_PATH: ${{ inputs.allowlist_path }}
+          SCAN_DEPENDENCIES: ${{ inputs.scan_dependencies }}
+          SCAN_SPDX_HEADERS: ${{ inputs.scan_spdx_headers }}
+          INCLUDE_CHANGELOG: ${{ inputs.include_changelog }}
+        run: |
+          set -euo pipefail
+          allowlist_arg=()
+          if [ -n "${ALLOWLIST_PATH:-}" ]; then
+            allowlist_arg=(--allowlist-path "$ALLOWLIST_PATH")
+          fi
+          python3 workflow-repo/scripts/licensing_audit.py \
+            --root target \
+            --notices-path "$NOTICES_PATH" \
+            --report-path "$REPORT_PATH" \
+            --changelog-path "$CHANGELOG_PATH" \
+            --output-dir "$OUTPUT_DIR" \
+            --fail-on "$FAIL_ON" \
+            --scan-dependencies "$SCAN_DEPENDENCIES" \
+            --scan-spdx-headers "$SCAN_SPDX_HEADERS" \
+            --include-changelog "$INCLUDE_CHANGELOG" \
+            --github-output "$GITHUB_OUTPUT" \
+            "${allowlist_arg[@]}"
+
+      - name: Write job summary
+        if: ${{ !cancelled() && inputs.write_summary }}
+        env:
+          SUMMARY_PATH: ${{ steps.audit.outputs.summary_path }}
+        run: |
+          set -euo pipefail
+          if [ -n "${SUMMARY_PATH:-}" ] && [ -f "$SUMMARY_PATH" ]; then
+            cat "$SUMMARY_PATH" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Release Licensing Audit" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Summary file was not generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload licensing artifacts
+        if: ${{ !cancelled() && inputs.upload_artifact }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: target/${{ inputs.output_dir }}
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Attach generated files to GitHub release
+        if: ${{ success() && inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          NOTICES_FILE: ${{ steps.audit.outputs.notices_path }}
+          REPORT_FILE: ${{ steps.audit.outputs.report_path }}
+          CHANGELOG_FILE: ${{ steps.audit.outputs.changelog_path }}
+        run: |
+          set -euo pipefail
+          files=()
+          for f in "$NOTICES_FILE" "$REPORT_FILE" "$CHANGELOG_FILE"; do
+            if [ -n "${f:-}" ] && [ -f "$f" ]; then
+              files+=("$f")
+            fi
+          done
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No generated files found to attach to release ${RELEASE_TAG}."
+            exit 0
+          fi
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+
+      - name: Comment on pull request
+        if: ${{ !cancelled() && inputs.comment_pr && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SUMMARY_PATH: ${{ steps.audit.outputs.summary_path }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUMMARY_PATH:-}" ] || [ ! -f "$SUMMARY_PATH" ]; then
+            echo "No summary file available for PR comment."
+            exit 0
+          fi
+          marker="<!-- release-licensing-audit -->"
+          comment_id=$(gh api "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n 1 || true)
+          if [ -n "${comment_id:-}" ]; then
+            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${comment_id}" \
+              -F body=@"$SUMMARY_PATH" > /dev/null
+          else
+            gh pr comment "$PR_NUMBER" --body-file "$SUMMARY_PATH"
+          fi
+
+      - name: Commit updated notices directly
+        if: ${{ success() && inputs.commit_mode == 'commit' && steps.audit.outputs.changed == 'true' }}
+        env:
+          NOTICES_PATH: ${{ inputs.notices_path }}
+          GENERATED_NOTICES: ${{ steps.audit.outputs.notices_path }}
+          COMMIT_MESSAGE: ${{ inputs.commit_message }}
+          TARGET_BRANCH: ${{ inputs.target_branch || github.ref_name }}
+        run: |
+          set -euo pipefail
+          dest="target/${NOTICES_PATH}"
+          mkdir -p "$(dirname "$dest")"
+          cp "$GENERATED_NOTICES" "$dest"
+          git -C target config user.name "github-actions[bot]"
+          git -C target config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C target add "$NOTICES_PATH"
+          if git -C target diff --cached --quiet; then
+            echo "No staged changes in ${NOTICES_PATH}; skipping commit."
+            exit 0
+          fi
+          git -C target commit -m "$COMMIT_MESSAGE"
+          git -C target push origin "HEAD:refs/heads/${TARGET_BRANCH}"
+
+      - name: Open or update pull request with updated notices
+        if: ${{ success() && inputs.commit_mode == 'pr' && steps.audit.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTICES_PATH: ${{ inputs.notices_path }}
+          GENERATED_NOTICES: ${{ steps.audit.outputs.notices_path }}
+          PR_BRANCH: ${{ inputs.pr_branch }}
+          COMMIT_MESSAGE: ${{ inputs.commit_message }}
+          TARGET_BRANCH: ${{ inputs.target_branch || github.ref_name }}
+          SUMMARY_PATH: ${{ steps.audit.outputs.summary_path }}
+        run: |
+          set -euo pipefail
+          dest="target/${NOTICES_PATH}"
+          mkdir -p "$(dirname "$dest")"
+          cp "$GENERATED_NOTICES" "$dest"
+          git -C target config user.name "github-actions[bot]"
+          git -C target config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C target checkout -B "$PR_BRANCH"
+          git -C target add "$NOTICES_PATH"
+          if git -C target diff --cached --quiet; then
+            echo "No staged changes in ${NOTICES_PATH}; skipping PR."
+            exit 0
+          fi
+          git -C target commit -m "$COMMIT_MESSAGE"
+          git -C target fetch origin "$PR_BRANCH" 2>/dev/null || true
+          git -C target push --force-with-lease origin "HEAD:refs/heads/${PR_BRANCH}"
+          existing_pr=$(gh pr list --repo "$GH_REPO" --head "$PR_BRANCH" --base "$TARGET_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "${existing_pr:-}" ]; then
+            gh pr create \
+              --repo "$GH_REPO" \
+              --base "$TARGET_BRANCH" \
+              --head "$PR_BRANCH" \
+              --title "$COMMIT_MESSAGE" \
+              --body-file "$SUMMARY_PATH"
+          else
+            echo "Updated existing PR #${existing_pr} on ${PR_BRANCH}."
+          fi
