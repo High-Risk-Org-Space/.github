@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -290,13 +291,202 @@ class TestAuditWorkflow(unittest.TestCase):
                 "subfolder_license_count=0",
                 "dependency_count=0",
                 "copyleft_count=0",
+                "third_party_copyleft_count=0",
                 "unknown_count=0",
+                "unresolved_count=0",
+                "triggered_template_ids=MIT",
                 "notices_path=",
                 "report_path=",
                 "changelog_path=",
                 "summary_path=",
             ):
                 self.assertIn(key, kv_text)
+
+
+class TestTemplateBasedCompliance(unittest.TestCase):
+    def test_templates_trigger_once_per_unique_spdx_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "LICENSE").write_text(MIT_TEXT, encoding="utf-8")
+            (root / "vendor" / "a").mkdir(parents=True)
+            (root / "vendor" / "a" / "LICENSE").write_text(MIT_TEXT, encoding="utf-8")
+            (root / "vendor" / "b").mkdir(parents=True)
+            (root / "vendor" / "b" / "LICENSE").write_text(APACHE_TEXT, encoding="utf-8")
+            (root / "src").mkdir()
+            (root / "src" / "x.py").write_text(
+                "# SPDX-License-Identifier: MIT\n", encoding="utf-8"
+            )
+            (root / "src" / "y.py").write_text(
+                "# SPDX-License-Identifier: Apache-2.0\n", encoding="utf-8"
+            )
+            (root / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "lockfileVersion": 3,
+                        "packages": {
+                            "": {"name": "demo", "version": "1.0.0"},
+                            "node_modules/chalk": {"version": "5.3.0", "license": "MIT"},
+                            "node_modules/tslib": {"version": "2.6.0", "license": "Apache-2.0"},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            report = la.run_audit(root=root)
+            tpl_ids = [t["spdx_id"] for t in report["triggered_templates"]]
+            self.assertEqual(tpl_ids, ["Apache-2.0", "MIT"])
+            self.assertEqual(report["outputs"]["triggered_template_ids"], "Apache-2.0,MIT")
+            self.assertEqual(report["manual_review_required"], [])
+
+            mit_tpl = next(t for t in report["triggered_templates"] if t["spdx_id"] == "MIT")
+            self.assertEqual(mit_tpl["category"], "permissive")
+            self.assertEqual(mit_tpl["spdx_url"], "https://spdx.org/licenses/MIT.html")
+            self.assertIn("root", mit_tpl["scopes"])
+            self.assertIn("subfolder", mit_tpl["scopes"])
+            self.assertIn("spdx_header", mit_tpl["scopes"])
+            self.assertIn("dependency", mit_tpl["scopes"])
+
+            notices = Path(report["outputs"]["notices_path"]).read_text(encoding="utf-8")
+            # Each template heading should appear exactly once
+            self.assertEqual(notices.count("### MIT — MIT License"), 1)
+            self.assertEqual(notices.count("### Apache-2.0 — Apache License 2.0"), 1)
+            self.assertIn("## Triggered Compliance Templates & Required Actions", notices)
+            self.assertIn("## Manual Review Required", notices)
+            self.assertIn("## Root & Subfolder Attributions", notices)
+            self.assertIn("## Dependencies Summary", notices)
+
+    def test_custom_and_unknown_licenses_go_to_manual_review(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "LICENSE").write_text(MIT_TEXT, encoding="utf-8")
+            (root / "vendor" / "custom").mkdir(parents=True)
+            (root / "vendor" / "custom" / "LICENSE").write_text(
+                "Totally bespoke custom legal terms without standard headers.",
+                encoding="utf-8",
+            )
+            (root / "src").mkdir()
+            (root / "src" / "weird.py").write_text(
+                "# SPDX-License-Identifier: LicenseRef-MyCustom\n", encoding="utf-8"
+            )
+
+            report = la.run_audit(root=root)
+            self.assertEqual([t["spdx_id"] for t in report["triggered_templates"]], ["MIT"])
+            manual_paths = [(m["scope"], m["path"], m["license"]) for m in report["manual_review_required"]]
+            self.assertIn(("subfolder", "vendor/custom/LICENSE", "Unknown"), manual_paths)
+            self.assertIn(("spdx_header", "src/weird.py", "LicenseRef-MyCustom"), manual_paths)
+
+            notices = Path(report["outputs"]["notices_path"]).read_text(encoding="utf-8")
+            self.assertIn("`vendor/custom/LICENSE`", notices)
+            self.assertIn("`LicenseRef-MyCustom`", notices)
+
+    def test_extract_copyright_lines_filters_boilerplate(self) -> None:
+        sample = """
+        Copyright (c) 2026 Example Author
+        Copyright 2025 Apache Vendor Inc.
+        # Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
+        © 2024 Jane Doe
+        (C) 2023 Acme Corp.
+        copyright on the software, and (2) offer you this License
+        Copyright and Related Rights are waived to the extent permitted.
+        Copyright [yyyy] [name of copyright owner]
+        Copyright (C) <year>  <name of author>
+        The copyright owner that is granting the License.
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        """
+        lines = la.extract_copyright_lines(sample)
+        self.assertEqual(
+            lines,
+            [
+                "Copyright (c) 2026 Example Author",
+                "Copyright 2025 Apache Vendor Inc.",
+                "Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>",
+                "© 2024 Jane Doe",
+                "(C) 2023 Acme Corp.",
+            ],
+        )
+
+    def test_root_vs_third_party_copyleft_and_unresolved_split(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Root license is AGPL-3.0 (root copyleft)
+            (root / "LICENSE").write_text(AGPL3_TEXT, encoding="utf-8")
+            # Subfolder has LGPL-2.1 (third-party copyleft)
+            (root / "vendor" / "lib").mkdir(parents=True)
+            (root / "vendor" / "lib" / "LICENSE").write_text(LGPL21_TEXT, encoding="utf-8")
+            # Unknown subfolder license
+            (root / "vendor" / "mystery").mkdir(parents=True)
+            (root / "vendor" / "mystery" / "LICENSE").write_text(
+                "Completely custom proprietary prose.", encoding="utf-8"
+            )
+            # Unresolved manifest-only deps (must NOT increment unknown_count)
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "demo"\ndependencies = ["nonexistent-abc>=1.0"]\n',
+                encoding="utf-8",
+            )
+            (root / "go.mod").write_text(
+                "module example.com/demo\n\nrequire github.com/pkg/errors v0.9.1\n",
+                encoding="utf-8",
+            )
+
+            report = la.run_audit(root=root)
+            counts = report["counts"]
+            self.assertEqual(counts["root_copyleft_count"], 1)
+            self.assertEqual(counts["third_party_copyleft_count"], 1)
+            self.assertEqual(counts["copyleft_count"], 2)
+            self.assertEqual(counts["unknown_count"], 1)
+            self.assertEqual(counts["unresolved_count"], 2)
+            self.assertEqual(report["outputs"]["third_party_copyleft_count"], "1")
+            self.assertEqual(report["outputs"]["unresolved_count"], "2")
+
+    def test_resolve_registry_licenses_mocked_no_network(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "LICENSE").write_text(MIT_TEXT, encoding="utf-8")
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "demo"\ndependencies = ["requests>=2.31", "missing-pkg>=0.1"]\n',
+                encoding="utf-8",
+            )
+            (root / "package.json").write_text(
+                json.dumps(
+                    {
+                        "name": "demo",
+                        "dependencies": {"chalk": "^5.3.0", "@scope/unavail": "^1.0.0"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            def fake_fetch(url: str, timeout: float = 5.0):
+                if "pypi.org/pypi/requests/json" in url:
+                    return {"info": {"license_expression": "Apache-2.0"}}
+                if "registry.npmjs.org/chalk" in url:
+                    return {"license": "MIT"}
+                return None
+
+            with mock.patch.object(la, "_fetch_json_url", side_effect=fake_fetch) as m_fetch:
+                report = la.run_audit(root=root, resolve_registry=True)
+
+            # Should have queried each unresolved python/node package once
+            self.assertEqual(m_fetch.call_count, 4)
+            deps_by_name = {d["name"]: d for d in report["dependencies"]}
+            self.assertEqual(deps_by_name["requests"]["license"], "Apache-2.0")
+            self.assertEqual(deps_by_name["requests"]["source"], "pypi")
+            self.assertFalse(deps_by_name["requests"]["unresolved"])
+
+            self.assertEqual(deps_by_name["chalk"]["license"], "MIT")
+            self.assertEqual(deps_by_name["chalk"]["source"], "npm-registry")
+            self.assertFalse(deps_by_name["chalk"]["unresolved"])
+
+            # Failed lookups remain unresolved gracefully without failing the audit
+            self.assertTrue(deps_by_name["missing-pkg"]["unresolved"])
+            self.assertTrue(deps_by_name["@scope/unavail"]["unresolved"])
+            self.assertEqual(report["counts"]["unresolved_count"], 2)
+            self.assertTrue(report["passed"])
+            self.assertEqual(
+                [t["spdx_id"] for t in report["triggered_templates"]],
+                ["Apache-2.0", "MIT"],
+            )
 
 
 if __name__ == "__main__":

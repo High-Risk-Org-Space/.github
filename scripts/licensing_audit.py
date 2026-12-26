@@ -15,6 +15,9 @@ import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -41,10 +44,279 @@ LICENSE_FILE_RE = re.compile(
 )
 NOTICE_FILE_RE = re.compile(r"^notice([._-].*)?$", re.IGNORECASE)
 
-COPYRIGHT_RE = re.compile(
-    r"(?:^|\b)(copyright(?:\s+\(c\)|\s*©)?\s+.+)$", re.IGNORECASE
+COPYRIGHT_LINE_RE = re.compile(
+    r"^(?:copyright\s+(?:(?:\(c\)|©)\s*)?\d{4}|(?:\(c\)|©)\s*\d{4})\b[^\r\n]*$",
+    re.IGNORECASE,
 )
-COPYRIGHT_SYMBOL_RE = re.compile(r"(©\s*\d{4}[^\n]*|\(c\)\s*\d{4}[^\n]*)", re.IGNORECASE)
+
+LICENSE_TEMPLATES: dict[str, dict[str, Any]] = {
+    "MIT": {
+        "spdx_id": "MIT",
+        "name": "MIT License",
+        "category": "permissive",
+        "spdx_url": "https://spdx.org/licenses/MIT.html",
+        "required_actions": [
+            "Retain the original copyright notice and permission notice in distributed copies or substantial portions.",
+            "Include the MIT warranty disclaimer and liability limitation in release notices.",
+        ],
+        "release_notice_template": (
+            "Licensed under the MIT License (https://spdx.org/licenses/MIT.html). "
+            "Copyright and permission notices, including the warranty disclaimer, are retained in distributed copies."
+        ),
+        "requires_source_offer": False,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": False,
+    },
+    "Apache-2.0": {
+        "spdx_id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "category": "permissive",
+        "spdx_url": "https://spdx.org/licenses/Apache-2.0.html",
+        "required_actions": [
+            "Provide a copy of the Apache-2.0 license with distributed releases.",
+            "Preserve any upstream NOTICE file contents attributable to included components.",
+            "Clearly state significant modifications made to Apache-2.0 licensed files.",
+        ],
+        "release_notice_template": (
+            "Licensed under the Apache License, Version 2.0 (https://spdx.org/licenses/Apache-2.0.html). "
+            "Applicable NOTICE attributions are preserved and modified files are marked where changed."
+        ),
+        "requires_source_offer": False,
+        "requires_notice_file": True,
+        "requires_full_text_in_release": False,
+    },
+    "BSD-2-Clause": {
+        "spdx_id": "BSD-2-Clause",
+        "name": "BSD 2-Clause \"Simplified\" License",
+        "category": "permissive",
+        "spdx_url": "https://spdx.org/licenses/BSD-2-Clause.html",
+        "required_actions": [
+            "Retain the copyright notice, list of conditions, and disclaimer in source and binary distributions.",
+        ],
+        "release_notice_template": (
+            "Licensed under the BSD 2-Clause License (https://spdx.org/licenses/BSD-2-Clause.html). "
+            "Copyright notices, conditions, and warranty disclaimers are retained in distributions."
+        ),
+        "requires_source_offer": False,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": False,
+    },
+    "BSD-3-Clause": {
+        "spdx_id": "BSD-3-Clause",
+        "name": "BSD 3-Clause \"New\" or \"Revised\" License",
+        "category": "permissive",
+        "spdx_url": "https://spdx.org/licenses/BSD-3-Clause.html",
+        "required_actions": [
+            "Retain the copyright notice, list of conditions, and disclaimer in source and binary distributions.",
+            "Do not use copyright holders' or contributors' names to endorse or promote derived products without prior written permission.",
+        ],
+        "release_notice_template": (
+            "Licensed under the BSD 3-Clause License (https://spdx.org/licenses/BSD-3-Clause.html). "
+            "Copyright notices, conditions, warranty disclaimer, and the no-endorsement clause apply."
+        ),
+        "requires_source_offer": False,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": False,
+    },
+    "ISC": {
+        "spdx_id": "ISC",
+        "name": "ISC License",
+        "category": "permissive",
+        "spdx_url": "https://spdx.org/licenses/ISC.html",
+        "required_actions": [
+            "Retain the copyright notice and permission notice in all copies.",
+        ],
+        "release_notice_template": (
+            "Licensed under the ISC License (https://spdx.org/licenses/ISC.html). "
+            "Copyright and permission notices are retained in all copies."
+        ),
+        "requires_source_offer": False,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": False,
+    },
+    "MPL-2.0": {
+        "spdx_id": "MPL-2.0",
+        "name": "Mozilla Public License 2.0",
+        "category": "weak-copyleft",
+        "spdx_url": "https://spdx.org/licenses/MPL-2.0.html",
+        "required_actions": [
+            "Keep MPL-2.0 copyright/license headers intact and distribute copies with a copy of MPL-2.0.",
+            "Provide source code (and modifications) for MPL-2.0 covered files under MPL-2.0.",
+        ],
+        "release_notice_template": (
+            "Covered files are subject to the Mozilla Public License 2.0 (https://spdx.org/licenses/MPL-2.0.html). "
+            "Modified MPL-2.0 files remain available under MPL-2.0."
+        ),
+        "requires_source_offer": True,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": True,
+    },
+    "LGPL-2.1": {
+        "spdx_id": "LGPL-2.1",
+        "name": "GNU Lesser General Public License v2.1",
+        "category": "weak-copyleft",
+        "spdx_url": "https://spdx.org/licenses/LGPL-2.1.html",
+        "required_actions": [
+            "Include the LGPL-2.1 license text and copyright notices with distributed releases.",
+            "Provide corresponding source code or written offer and allow users to relink/replace the LGPL-2.1 library.",
+        ],
+        "release_notice_template": (
+            "Includes component(s) under the GNU LGPL v2.1 (https://spdx.org/licenses/LGPL-2.1.html). "
+            "License text, source availability, and relinking/replacement rights apply."
+        ),
+        "requires_source_offer": True,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": True,
+    },
+    "LGPL-3.0": {
+        "spdx_id": "LGPL-3.0",
+        "name": "GNU Lesser General Public License v3.0",
+        "category": "weak-copyleft",
+        "spdx_url": "https://spdx.org/licenses/LGPL-3.0.html",
+        "required_actions": [
+            "Include both the GPL-3.0 and LGPL-3.0 license texts and copyright notices with distributed releases.",
+            "Provide corresponding source code or written offer and preserve user ability to modify/relink the LGPL-3.0 library.",
+        ],
+        "release_notice_template": (
+            "Includes component(s) under the GNU LGPL v3.0 (https://spdx.org/licenses/LGPL-3.0.html). "
+            "License text, source availability, and relinking/modification rights apply."
+        ),
+        "requires_source_offer": True,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": True,
+    },
+    "GPL-2.0": {
+        "spdx_id": "GPL-2.0",
+        "name": "GNU General Public License v2.0",
+        "category": "strong-copyleft",
+        "spdx_url": "https://spdx.org/licenses/GPL-2.0.html",
+        "required_actions": [
+            "Include the full GPL-2.0 license text and copyright notices with distributed releases.",
+            "Provide the complete corresponding source code or a written offer valid for at least 3 years.",
+            "Document modifications and ensure combined/derived works satisfy GPL-2.0 terms.",
+        ],
+        "release_notice_template": (
+            "Includes component(s) under the GNU GPL v2.0 (https://spdx.org/licenses/GPL-2.0.html). "
+            "Full license text and corresponding source code offer accompany distribution."
+        ),
+        "requires_source_offer": True,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": True,
+    },
+    "GPL-3.0": {
+        "spdx_id": "GPL-3.0",
+        "name": "GNU General Public License v3.0",
+        "category": "strong-copyleft",
+        "spdx_url": "https://spdx.org/licenses/GPL-3.0.html",
+        "required_actions": [
+            "Include the full GPL-3.0 license text and copyright notices with distributed releases.",
+            "Provide the complete corresponding source code (plus installation info if applicable) or a valid written offer.",
+            "State prominent modification notices and ensure derived works satisfy GPL-3.0 terms.",
+        ],
+        "release_notice_template": (
+            "Includes component(s) under the GNU GPL v3.0 (https://spdx.org/licenses/GPL-3.0.html). "
+            "Full license text and corresponding source code offer accompany distribution."
+        ),
+        "requires_source_offer": True,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": True,
+    },
+    "AGPL-3.0": {
+        "spdx_id": "AGPL-3.0",
+        "name": "GNU Affero General Public License v3.0",
+        "category": "network-copyleft",
+        "spdx_url": "https://spdx.org/licenses/AGPL-3.0.html",
+        "required_actions": [
+            "Include the full AGPL-3.0 license text and copyright notices with distributed releases.",
+            "Provide the complete corresponding source code for distributed copies.",
+            "Ensure users interacting remotely over a network have prominent access to the corresponding source code of the modified version.",
+        ],
+        "release_notice_template": (
+            "Includes component(s) under the GNU AGPL v3.0 (https://spdx.org/licenses/AGPL-3.0.html). "
+            "Corresponding source code is made available to recipients and remote network users."
+        ),
+        "requires_source_offer": True,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": True,
+    },
+    "CC0-1.0": {
+        "spdx_id": "CC0-1.0",
+        "name": "Creative Commons Zero v1.0 Universal",
+        "category": "public-domain",
+        "spdx_url": "https://spdx.org/licenses/CC0-1.0.html",
+        "required_actions": [
+            "No attribution required; retain the CC0-1.0 dedication reference where practical for provenance.",
+        ],
+        "release_notice_template": (
+            "Dedicated to the public domain under CC0-1.0 (https://spdx.org/licenses/CC0-1.0.html)."
+        ),
+        "requires_source_offer": False,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": False,
+    },
+    "CC-BY-4.0": {
+        "spdx_id": "CC-BY-4.0",
+        "name": "Creative Commons Attribution 4.0 International",
+        "category": "attribution",
+        "spdx_url": "https://spdx.org/licenses/CC-BY-4.0.html",
+        "required_actions": [
+            "Provide appropriate credit to the creator(s) and retain copyright/attribution notices.",
+            "Link to the CC-BY-4.0 license and indicate if any modifications were made.",
+        ],
+        "release_notice_template": (
+            "Licensed under CC-BY-4.0 (https://spdx.org/licenses/CC-BY-4.0.html). "
+            "Appropriate credit is given and changes are indicated where applicable."
+        ),
+        "requires_source_offer": False,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": False,
+    },
+    "Unlicense": {
+        "spdx_id": "Unlicense",
+        "name": "The Unlicense",
+        "category": "public-domain",
+        "spdx_url": "https://spdx.org/licenses/Unlicense.html",
+        "required_actions": [
+            "No attribution required; retain the Unlicense reference where practical for provenance.",
+        ],
+        "release_notice_template": (
+            "Released into the public domain under The Unlicense (https://spdx.org/licenses/Unlicense.html)."
+        ),
+        "requires_source_offer": False,
+        "requires_notice_file": False,
+        "requires_full_text_in_release": False,
+    },
+}
+
+_LICENSE_TEMPLATES_LOWER: dict[str, str] = {
+    k.lower(): k for k in LICENSE_TEMPLATES
+}
+
+_COMMON_LICENSE_ALIASES: dict[str, str] = {
+    "mit license": "MIT",
+    "apache software license": "Apache-2.0",
+    "apache 2.0": "Apache-2.0",
+    "apache-2": "Apache-2.0",
+    "apache license 2.0": "Apache-2.0",
+    "apache license, version 2.0": "Apache-2.0",
+    "bsd license": "BSD-3-Clause",
+    "bsd-2": "BSD-2-Clause",
+    "bsd-3": "BSD-3-Clause",
+    "bsd 2-clause": "BSD-2-Clause",
+    "bsd 3-clause": "BSD-3-Clause",
+    "isc license": "ISC",
+    "mozilla public license 2.0": "MPL-2.0",
+    "gnu lesser general public license v2.1": "LGPL-2.1",
+    "gnu lesser general public license v3": "LGPL-3.0",
+    "gnu lesser general public license v3.0": "LGPL-3.0",
+    "gnu general public license v2": "GPL-2.0",
+    "gnu general public license v2.0": "GPL-2.0",
+    "gnu general public license v3": "GPL-3.0",
+    "gnu general public license v3.0": "GPL-3.0",
+    "gnu affero general public license v3": "AGPL-3.0",
+    "gnu affero general public license v3.0": "AGPL-3.0",
+    "the unlicense": "Unlicense",
+}
 
 SPDX_HEADER_RE = re.compile(
     r"SPDX-License-Identifier\s*:\s*([A-Za-z0-9.\-+() ]+)",
@@ -189,27 +461,156 @@ def is_unknown_license(license_id: str) -> bool:
 
 
 def extract_copyright_lines(text: str) -> list[str]:
+    """Strictly extract real copyright attribution lines, dropping prose boilerplate."""
     found: list[str] = []
     seen: set[str] = set()
     for raw_line in text.splitlines():
         line = raw_line.strip().lstrip("#/*-; ").strip()
         if not line:
             continue
-        match = COPYRIGHT_RE.search(line)
-        candidate = match.group(1).strip() if match else ""
-        if not candidate:
-            sym_match = COPYRIGHT_SYMBOL_RE.search(line)
-            if sym_match:
-                candidate = sym_match.group(1).strip()
-        if candidate:
-            candidate = candidate[:200]
-            key = candidate.lower()
-            if key not in seen:
-                seen.add(key)
-                found.append(candidate)
-                if len(found) >= MAX_COPYRIGHT_LINES:
-                    break
+        if not COPYRIGHT_LINE_RE.match(line):
+            continue
+        candidate = line[:200].strip()
+        key = candidate.lower()
+        if key not in seen:
+            seen.add(key)
+            found.append(candidate)
+            if len(found) >= MAX_COPYRIGHT_LINES:
+                break
     return found
+
+
+def normalize_registry_license(raw: str) -> str:
+    """Normalize a raw license name or classifier string to a canonical SPDX ID when obvious."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    low = cleaned.lower()
+    if low in _LICENSE_TEMPLATES_LOWER:
+        return _LICENSE_TEMPLATES_LOWER[low]
+    if low in _COMMON_LICENSE_ALIASES:
+        return _COMMON_LICENSE_ALIASES[low]
+    for suffix in (" (mit)", " (apache-2.0)", " (bsd)"):
+        if low.endswith(suffix):
+            base = low[low.rfind("(") + 1 : -1]
+            if base in _LICENSE_TEMPLATES_LOWER:
+                return _LICENSE_TEMPLATES_LOWER[base]
+    return cleaned
+
+
+def match_template_ids(license_expr: str) -> tuple[list[str], list[str]]:
+    """Map an SPDX license string/expression to matched LICENSE_TEMPLATES IDs and unmatched tokens."""
+    if not license_expr:
+        return [], []
+    stripped = license_expr.strip()
+    if stripped in {"Notice", "MISSING"} or stripped.startswith("Unspecified"):
+        return [], []
+
+    # Split compound expressions (OR / AND / ;) while stripping parentheses
+    parts = re.split(r"\s+(?:OR|AND)\s+|;\s*", stripped)
+    matched: list[str] = []
+    unmatched: list[str] = []
+    seen_m: set[str] = set()
+    seen_u: set[str] = set()
+
+    for part in parts:
+        token = part.strip().strip("()").strip()
+        if not token:
+            continue
+        # Handle SPDX exceptions like "GPL-2.0-only WITH Classpath-exception-2.0"
+        base_token = re.split(r"\s+WITH\s+", token, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+        norm = normalize_registry_license(base_token)
+        low = norm.lower()
+        canonical = _LICENSE_TEMPLATES_LOWER.get(low)
+        if canonical is None:
+            # Strip SPDX qualifiers (-only, -or-later, +)
+            trimmed = re.sub(r"(?:-only|-or-later|\+)$", "", low).strip()
+            canonical = _LICENSE_TEMPLATES_LOWER.get(trimmed)
+            if canonical is None and trimmed in _COMMON_LICENSE_ALIASES:
+                canonical = _COMMON_LICENSE_ALIASES[trimmed]
+        if canonical is not None:
+            if canonical not in seen_m:
+                seen_m.add(canonical)
+                matched.append(canonical)
+        else:
+            if base_token not in seen_u:
+                seen_u.add(base_token)
+                unmatched.append(base_token)
+
+    return matched, unmatched
+
+
+def collect_templates_and_manual_review(
+    root_license_files: list[dict[str, Any]],
+    subfolder_licenses: list[dict[str, Any]],
+    spdx_hits: list[dict[str, Any]],
+    dependencies: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]]]:
+    """Trigger each unique LICENSE_TEMPLATE once and collect custom/unknown entries for manual review."""
+    template_sources: dict[str, set[str]] = {}
+    template_scopes: dict[str, set[str]] = {}
+    manual_review: list[dict[str, Any]] = []
+    seen_manual: set[tuple[str, str, str]] = set()
+
+    def record_item(license_id: str, source_ref: str, scope: str, allowlisted: bool) -> None:
+        if not license_id or license_id in {"Notice", "MISSING"} or license_id.startswith("Unspecified"):
+            return
+        matched, unmatched = match_template_ids(license_id)
+        for spdx_id in matched:
+            template_sources.setdefault(spdx_id, set()).add(source_ref)
+            template_scopes.setdefault(spdx_id, set()).add(scope)
+        if unmatched and not allowlisted:
+            for raw_tok in unmatched:
+                key = (scope, source_ref, raw_tok)
+                if key not in seen_manual:
+                    seen_manual.add(key)
+                    manual_review.append(
+                        {
+                            "scope": scope,
+                            "path": source_ref,
+                            "license": raw_tok,
+                            "reason": "No canonical template in LICENSE_TEMPLATES; manual legal review required.",
+                        }
+                    )
+
+    for entry in root_license_files:
+        if entry["role"] == "license":
+            record_item(entry["license"], entry["path"], "root", entry["allowlisted"])
+
+    for entry in subfolder_licenses:
+        if entry["role"] == "license":
+            record_item(entry["license"], entry["path"], "subfolder", entry["allowlisted"])
+
+    for hit in spdx_hits:
+        record_item(hit["spdx"], hit["path"], "spdx_header", hit["allowlisted"])
+
+    for dep in dependencies:
+        dep_ref = f"{dep['ecosystem']}:{dep['name']}@{dep['version']}" if dep["version"] else f"{dep['ecosystem']}:{dep['name']}"
+        record_item(dep["license"], dep_ref, "dependency", dep["allowlisted"])
+
+    triggered_templates: list[dict[str, Any]] = []
+    template_actions: list[str] = []
+    for spdx_id in sorted(template_sources):
+        base = LICENSE_TEMPLATES[spdx_id]
+        tpl_entry = {
+            "spdx_id": base["spdx_id"],
+            "name": base["name"],
+            "category": base["category"],
+            "spdx_url": base["spdx_url"],
+            "required_actions": list(base["required_actions"]),
+            "release_notice_template": base["release_notice_template"],
+            "requires_source_offer": base["requires_source_offer"],
+            "requires_notice_file": base["requires_notice_file"],
+            "requires_full_text_in_release": base["requires_full_text_in_release"],
+            "scopes": sorted(template_scopes[spdx_id]),
+            "sources": sorted(template_sources[spdx_id]),
+        }
+        triggered_templates.append(tpl_entry)
+        for action in base["required_actions"]:
+            template_actions.append(f"[{spdx_id}] {action}")
+
+    manual_review.sort(key=lambda m: (m["scope"], m["path"], m["license"]))
+    return triggered_templates, template_actions, manual_review
 
 
 def load_allowlist(
@@ -769,11 +1170,8 @@ def _make_dep_entry(
     allowlisted = is_allowlisted(
         allowlist, package=name, ecosystem=ecosystem, license_id=license_id
     )
-    unknown = (
-        track_unknown
-        and not license_id.startswith("Unspecified")
-        and is_unknown_license(license_id)
-    )
+    unresolved = license_id.startswith("Unspecified")
+    unknown = track_unknown and not unresolved and is_unknown_license(license_id)
     copyleft = is_copyleft(license_id)
     return {
         "ecosystem": ecosystem,
@@ -784,8 +1182,105 @@ def _make_dep_entry(
         "source": source,
         "copyleft": copyleft,
         "unknown": unknown,
+        "unresolved": unresolved,
         "allowlisted": allowlisted,
     }
+
+
+def _fetch_json_url(url: str, timeout: float = 5.0) -> dict[str, Any] | None:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "release-licensing-audit/1.0 (stdlib)"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else None
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return None
+
+
+def _lookup_pypi_license(pkg_name: str, timeout: float = 5.0) -> str | None:
+    url = f"https://pypi.org/pypi/{urllib.parse.quote(pkg_name, safe='')}/json"
+    data = _fetch_json_url(url, timeout=timeout)
+    if not data:
+        return None
+    info = data.get("info")
+    if not isinstance(info, dict):
+        return None
+    lic_expr = info.get("license_expression")
+    if isinstance(lic_expr, str) and lic_expr.strip():
+        return normalize_registry_license(lic_expr.strip())
+    lic = info.get("license")
+    if isinstance(lic, str) and lic.strip() and len(lic.strip()) <= 80 and "\n" not in lic.strip():
+        return normalize_registry_license(lic.strip())
+    classifiers = info.get("classifiers")
+    if isinstance(classifiers, list):
+        lic_classifiers = [
+            normalize_registry_license(c.split("::")[-1].strip())
+            for c in classifiers
+            if isinstance(c, str) and c.startswith("License ::")
+        ]
+        lic_classifiers = [c for c in lic_classifiers if c]
+        if lic_classifiers:
+            return "; ".join(dict.fromkeys(lic_classifiers))
+    return None
+
+
+def _lookup_npm_license(pkg_name: str, timeout: float = 5.0) -> str | None:
+    encoded = urllib.parse.quote(pkg_name, safe="@")
+    url = f"https://registry.npmjs.org/{encoded}"
+    data = _fetch_json_url(url, timeout=timeout)
+    if not data:
+        return None
+    lic_raw = data.get("license")
+    if not lic_raw:
+        dist_tags = data.get("dist-tags")
+        versions = data.get("versions")
+        if isinstance(dist_tags, dict) and isinstance(versions, dict):
+            latest = dist_tags.get("latest")
+            if isinstance(latest, str) and isinstance(versions.get(latest), dict):
+                lic_raw = versions[latest].get("license")
+    lic = _normalize_node_license(lic_raw)
+    if lic and not lic.startswith("Unspecified"):
+        return normalize_registry_license(lic)
+    return None
+
+
+def resolve_registry_licenses(
+    dependencies: list[dict[str, Any]],
+    allowlist: dict[str, Any],
+    tool_warnings: list[str],
+    timeout: float = 5.0,
+) -> int:
+    """Resolve unresolved Python/Node dependency licenses via PyPI/npm JSON APIs (cached, non-fatal)."""
+    cache: dict[tuple[str, str], str | None] = {}
+    resolved_count = 0
+    for dep in dependencies:
+        if not dep.get("unresolved"):
+            continue
+        eco = dep["ecosystem"]
+        name = dep["name"]
+        if eco not in {"python", "node"}:
+            continue
+        key = (eco, name.lower())
+        if key not in cache:
+            if eco == "python":
+                cache[key] = _lookup_pypi_license(name, timeout=timeout)
+            else:
+                cache[key] = _lookup_npm_license(name, timeout=timeout)
+        found = cache[key]
+        if found:
+            dep["license"] = found
+            dep["source"] = "pypi" if eco == "python" else "npm-registry"
+            dep["unresolved"] = False
+            dep["copyleft"] = is_copyleft(found)
+            dep["unknown"] = is_unknown_license(found)
+            dep["allowlisted"] = is_allowlisted(
+                allowlist, package=name, ecosystem=eco, license_id=found
+            )
+            resolved_count += 1
+    return resolved_count
 
 
 def scan_dependencies(
@@ -876,37 +1371,87 @@ def build_obligations_checklist(all_licenses: set[str]) -> list[str]:
 
 
 def render_notices_markdown(report: dict[str, Any]) -> str:
-    """Render deterministic THIRD_PARTY_NOTICES.md (no volatile timestamps)."""
+    """Render deterministic template-based THIRD_PARTY_NOTICES.md (no volatile timestamps)."""
     lines: list[str] = [
         "# Third-Party Notices",
         "",
-        "This file is automatically generated by the release licensing audit workflow.",
+        "This file is automatically generated by the template-based release licensing audit workflow.",
         "",
-        "## Root Repository License",
+        "## Triggered Compliance Templates & Required Actions",
         "",
     ]
 
-    root_files = report["root_license_files"]
-    if root_files:
-        for entry in root_files:
-            tag = " (allowlisted)" if entry["allowlisted"] else ""
-            lines.append(f"- `{entry['path']}` — **{entry['license']}** ({entry['role']}){tag}")
-            for cp in entry["copyright"]:
-                lines.append(f"  - {cp}")
+    triggered_templates = report.get("triggered_templates", [])
+    if triggered_templates:
+        for tpl in triggered_templates:
+            flags: list[str] = [tpl["category"]]
+            if tpl["requires_source_offer"]:
+                flags.append("source offer required")
+            if tpl["requires_notice_file"]:
+                flags.append("preserve NOTICE")
+            if tpl["requires_full_text_in_release"]:
+                flags.append("include full text in release")
+            lines.append(f"### {tpl['spdx_id']} — {tpl['name']} ({', '.join(flags)})")
+            lines.append("")
+            lines.append(f"- Canonical SPDX URL: {tpl['spdx_url']}")
+            lines.append(f"- Triggered in: `{', '.join(tpl['scopes'])}`")
+            sources_preview = tpl["sources"][:12]
+            extra = len(tpl["sources"]) - len(sources_preview)
+            source_str = ", ".join(f"`{s}`" for s in sources_preview)
+            if extra > 0:
+                source_str += f", ... (+{extra} more)"
+            lines.append(f"- Affected paths/packages: {source_str}")
+            lines.append("- Required actions:")
+            for action in tpl["required_actions"]:
+                lines.append(f"  - {action}")
+            lines.append(f"- Release notice template: {tpl['release_notice_template']}")
+            lines.append("")
     else:
-        lines.append("- None detected (missing root license file).")
+        lines.append("- No canonical SPDX license templates were triggered.")
+        lines.append("")
 
-    lines.extend(["", "## Subfolder & Vendored Licenses", ""])
-    sub_files = report["subfolder_licenses"]
-    if sub_files:
-        for entry in sub_files:
-            tag = " (allowlisted)" if entry["allowlisted"] else ""
-            flag = " [copyleft]" if entry["copyleft"] else ""
-            lines.append(f"- `{entry['path']}` — **{entry['license']}** ({entry['role']}){flag}{tag}")
-            for cp in entry["copyright"]:
-                lines.append(f"  - {cp}")
+    lines.extend(["## Manual Review Required", ""])
+    manual_review = report.get("manual_review_required", [])
+    if manual_review:
+        lines.extend(
+            [
+                "| Scope | Path / Package | Detected License | Reason |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        for item in manual_review:
+            lines.append(
+                f"| {item['scope']} | `{item['path']}` | `{item['license']}` | {item['reason']} |"
+            )
     else:
-        lines.append("- No subfolder or vendored license/notice files detected.")
+        lines.append("- No custom or unrecognized licenses require manual review.")
+
+    lines.extend(["", "## Root & Subfolder Attributions", ""])
+    root_files = report["root_license_files"]
+    sub_files = report["subfolder_licenses"]
+    combined_files = [("root", e) for e in root_files] + [("subfolder", e) for e in sub_files]
+    if combined_files:
+        lines.extend(
+            [
+                "| Scope | Path | License | Role | Copyright | Flags |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for scope, entry in combined_files:
+            flags_list: list[str] = []
+            if entry["copyleft"]:
+                flags_list.append("copyleft")
+            if entry["unknown"]:
+                flags_list.append("unknown")
+            if entry["allowlisted"]:
+                flags_list.append("allowlisted")
+            flags_str = ", ".join(flags_list) if flags_list else "-"
+            cp_str = "; ".join(entry["copyright"]) if entry["copyright"] else "-"
+            lines.append(
+                f"| {scope} | `{entry['path']}` | **{entry['license']}** | {entry['role']} | {cp_str} | {flags_str} |"
+            )
+    else:
+        lines.append("- No root, subfolder, or vendored license/notice files detected.")
 
     spdx_hits = report["spdx_hits"]
     if spdx_hits:
@@ -917,35 +1462,40 @@ def render_notices_markdown(report: dict[str, Any]) -> str:
             lines.append(f"- `{hit['path']}` — `{hit['spdx']}`{flag}{tag}")
 
     deps = report["dependencies"]
-    lines.extend(["", "## Dependencies", ""])
+    counts = report["counts"]
+    lines.extend(["", "## Dependencies Summary", ""])
     if deps:
+        resolved_deps = sum(1 for d in deps if not d.get("unresolved"))
+        unresolved_deps = sum(1 for d in deps if d.get("unresolved"))
+        lines.append(
+            f"- Total dependencies: **{len(deps)}** (resolved: **{resolved_deps}**, unresolved: **{unresolved_deps}**)"
+        )
+        lines.append("")
         lines.extend(
             [
-                "| Ecosystem | Package | Version | License | Scope | Source |",
-                "| --- | --- | --- | --- | --- | --- |",
+                "| Ecosystem | Package | Version | License | Status | Scope | Source |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for dep in deps:
             scope = "dev" if dep["dev"] else "runtime"
+            status = "unresolved" if dep.get("unresolved") else "resolved"
             lic = dep["license"]
             if dep["allowlisted"]:
                 lic = f"{lic} (allowlisted)"
             lines.append(
-                f"| {dep['ecosystem']} | `{dep['name']}` | `{dep['version']}` | {lic} | {scope} | `{dep['source']}` |"
+                f"| {dep['ecosystem']} | `{dep['name']}` | `{dep['version']}` | {lic} | {status} | {scope} | `{dep['source']}` |"
             )
     else:
         lines.append("- No dependency metadata files detected or scanned.")
 
-    all_licenses: set[str] = set()
-    for entry in root_files + sub_files:
-        all_licenses.add(entry["license"])
-    for hit in spdx_hits:
-        all_licenses.add(hit["spdx"])
-    for dep in deps:
-        all_licenses.add(dep["license"])
-
-    lines.extend(["", "## Obligations Checklist", ""])
-    lines.extend(build_obligations_checklist(all_licenses))
+    lines.extend(["", "## Summary Counts", ""])
+    lines.append(f"- Triggered templates: **{len(triggered_templates)}**")
+    lines.append(f"- Manual review items: **{len(manual_review)}**")
+    lines.append(f"- Root copyleft (active): **{counts['root_copyleft_count']}**")
+    lines.append(f"- Third-party copyleft (active): **{counts['third_party_copyleft_count']}**")
+    lines.append(f"- Unknown (active): **{counts['unknown_count']}**")
+    lines.append(f"- Unresolved dependencies: **{counts['unresolved_count']}**")
     lines.append("")
     return "\n".join(lines)
 
@@ -956,21 +1506,33 @@ def render_changelog_markdown(
     new_notices: str,
 ) -> str:
     counts = report["counts"]
+    tpl_ids = [t["spdx_id"] for t in report.get("triggered_templates", [])]
     lines = [
         "# Licensing Changelog",
         "",
         "## Current Summary",
         "",
         f"- Root license: **{report['root_license']}**",
+        f"- Triggered templates: **{', '.join(tpl_ids) if tpl_ids else 'none'}**",
+        f"- Manual review items: **{len(report.get('manual_review_required', []))}**",
         f"- Subfolder/vendored license files: **{counts['subfolder_license_count']}**",
         f"- SPDX header hits: **{counts['spdx_hit_count']}**",
-        f"- Dependencies scanned: **{counts['dependency_count']}**",
-        f"- Copyleft findings (non-allowlisted): **{counts['copyleft_count']}**",
+        f"- Dependencies scanned: **{counts['dependency_count']}** (unresolved: **{counts['unresolved_count']}**)",
+        f"- Copyleft findings (non-allowlisted): **{counts['copyleft_count']}** (root: **{counts['root_copyleft_count']}**, third-party: **{counts['third_party_copyleft_count']}**)",
         f"- Unknown findings (non-allowlisted): **{counts['unknown_count']}**",
         "",
-        "## Changes Since Previous Notices",
+        "## Triggered Template Actions",
         "",
     ]
+
+    template_actions = report.get("template_actions", [])
+    if template_actions:
+        for action in template_actions:
+            lines.append(f"- {action}")
+    else:
+        lines.append("- No template actions triggered.")
+
+    lines.extend(["", "## Changes Since Previous Notices", ""])
 
     if previous_notices is None:
         lines.append("- Initial notices generation (no previous notices file found).")
@@ -1006,6 +1568,7 @@ def render_changelog_markdown(
 def render_summary_markdown(report: dict[str, Any]) -> str:
     counts = report["counts"]
     status = "PASS" if report["passed"] else "FAIL"
+    tpl_ids = [t["spdx_id"] for t in report.get("triggered_templates", [])]
     lines = [
         "<!-- release-licensing-audit -->",
         f"### Release Licensing Audit ({status})",
@@ -1013,14 +1576,24 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
         "| Metric | Value |",
         "| --- | --- |",
         f"| Root license | `{report['root_license']}` |",
+        f"| Triggered templates | `{', '.join(tpl_ids) if tpl_ids else 'none'}` |",
+        f"| Manual review items | {len(report.get('manual_review_required', []))} |",
         f"| Subfolder/vendored files | {counts['subfolder_license_count']} |",
-        f"| Dependencies | {counts['dependency_count']} |",
+        f"| Dependencies | {counts['dependency_count']} (unresolved: {counts['unresolved_count']}) |",
         f"| SPDX header hits | {counts['spdx_hit_count']} |",
-        f"| Copyleft (active) | {counts['copyleft_count']} |",
+        f"| Copyleft (root / third-party) | {counts['root_copyleft_count']} / {counts['third_party_copyleft_count']} |",
         f"| Unknown (active) | {counts['unknown_count']} |",
         f"| Notices changed | `{str(report['changed']).lower()}` |",
         f"| Policy (`fail_on`) | `{', '.join(report['fail_on'])}` |",
     ]
+    if report.get("template_actions"):
+        lines.extend(["", "**Required Template Actions:**", ""])
+        for action in report["template_actions"]:
+            lines.append(f"- {action}")
+    if report.get("manual_review_required"):
+        lines.extend(["", "**Manual Review Required:**", ""])
+        for item in report["manual_review_required"]:
+            lines.append(f"- `{item['path']}` (`{item['license']}`)")
     if report["fail_reasons"]:
         lines.extend(["", "**Policy violations:**", ""])
         for reason in report["fail_reasons"]:
@@ -1044,6 +1617,7 @@ def run_audit(
     allowlist_path: str = "",
     scan_dependencies_flag: bool = True,
     scan_spdx_headers_flag: bool = True,
+    resolve_registry: bool = False,
     include_changelog: bool = True,
     github_output_path: str = "",
 ) -> dict[str, Any]:
@@ -1073,21 +1647,29 @@ def run_audit(
         if scan_dependencies_flag
         else []
     )
+    if resolve_registry and dependencies:
+        resolve_registry_licenses(dependencies, allowlist, tool_warnings)
 
     root_lic_entry = next((e for e in root_license_files if e["role"] == "license"), None)
     root_license = root_lic_entry["license"] if root_lic_entry else "MISSING"
 
-    copyleft_count = (
-        sum(1 for e in root_license_files if e["copyleft"] and not e["allowlisted"])
-        + sum(1 for e in subfolder_licenses if e["copyleft"] and not e["allowlisted"])
+    root_copyleft_count = sum(
+        1 for e in root_license_files if e["copyleft"] and not e["allowlisted"]
+    )
+    third_party_copyleft_count = (
+        sum(1 for e in subfolder_licenses if e["copyleft"] and not e["allowlisted"])
         + sum(1 for h in spdx_hits if h["copyleft"] and not h["allowlisted"])
         + sum(1 for d in dependencies if d["copyleft"] and not d["allowlisted"])
     )
+    copyleft_count = root_copyleft_count + third_party_copyleft_count
     unknown_count = (
         sum(1 for e in root_license_files if e["unknown"] and not e["allowlisted"])
         + sum(1 for e in subfolder_licenses if e["unknown"] and not e["allowlisted"])
         + sum(1 for h in spdx_hits if h["unknown"] and not h["allowlisted"])
         + sum(1 for d in dependencies if d["unknown"] and not d["allowlisted"])
+    )
+    unresolved_count = sum(
+        1 for d in dependencies if d.get("unresolved") and not d["allowlisted"]
     )
     allowlisted_count = (
         sum(1 for e in root_license_files if e["allowlisted"])
@@ -1095,6 +1677,13 @@ def run_audit(
         + sum(1 for h in spdx_hits if h["allowlisted"])
         + sum(1 for d in dependencies if d["allowlisted"])
     )
+
+    triggered_templates, template_actions, manual_review_required = (
+        collect_templates_and_manual_review(
+            root_license_files, subfolder_licenses, spdx_hits, dependencies
+        )
+    )
+    triggered_template_ids = ",".join(t["spdx_id"] for t in triggered_templates)
 
     active_fail_on, fail_reasons = evaluate_fail_on(
         fail_on, root_license_files, subfolder_licenses, spdx_hits, dependencies
@@ -1107,12 +1696,18 @@ def run_audit(
         "subfolder_licenses": subfolder_licenses,
         "spdx_hits": spdx_hits,
         "dependencies": dependencies,
+        "triggered_templates": triggered_templates,
+        "template_actions": template_actions,
+        "manual_review_required": manual_review_required,
         "counts": {
             "subfolder_license_count": len(subfolder_licenses),
             "spdx_hit_count": len(spdx_hits),
             "dependency_count": len(dependencies),
             "copyleft_count": copyleft_count,
+            "root_copyleft_count": root_copyleft_count,
+            "third_party_copyleft_count": third_party_copyleft_count,
             "unknown_count": unknown_count,
+            "unresolved_count": unresolved_count,
             "allowlisted_count": allowlisted_count,
         },
         "has_findings": bool(copyleft_count or unknown_count or root_license == "MISSING"),
@@ -1159,7 +1754,10 @@ def run_audit(
         "subfolder_license_count": str(len(subfolder_licenses)),
         "dependency_count": str(len(dependencies)),
         "copyleft_count": str(copyleft_count),
+        "third_party_copyleft_count": str(third_party_copyleft_count),
         "unknown_count": str(unknown_count),
+        "unresolved_count": str(unresolved_count),
+        "triggered_template_ids": triggered_template_ids,
         "notices_path": str(out_notices_file),
         "report_path": str(out_report_file),
         "changelog_path": changelog_out_str,
@@ -1233,6 +1831,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Scan SPDX-License-Identifier headers (true/false)",
     )
     parser.add_argument(
+        "--resolve-registry",
+        type=parse_bool,
+        default=False,
+        help="Resolve unresolved Python/Node deps via PyPI/npm JSON APIs (true/false)",
+    )
+    parser.add_argument(
         "--include-changelog",
         type=parse_bool,
         default=True,
@@ -1258,6 +1862,7 @@ def main(argv: list[str] | None = None) -> int:
         allowlist_path=args.allowlist_path,
         scan_dependencies_flag=args.scan_dependencies,
         scan_spdx_headers_flag=args.scan_spdx_headers,
+        resolve_registry=args.resolve_registry,
         include_changelog=args.include_changelog,
         github_output_path=args.github_output,
     )
