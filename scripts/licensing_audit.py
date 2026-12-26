@@ -35,6 +35,14 @@ except ImportError:  # pragma: no cover
 SCHEMA_VERSION = 1
 SPDX_DATA_REF = "v3.26.0"
 SPDX_TEXT_URL_TEMPLATE = "https://raw.githubusercontent.com/spdx/license-list-data/{ref}/text/{spdx_id}.txt"
+# SPDX deprecated bare GPL/LGPL/AGPL IDs in favor of -only filenames in license-list-data.
+SPDX_TEXT_FILE_ALIASES: dict[str, str] = {
+    "AGPL-3.0": "AGPL-3.0-only",
+    "GPL-2.0": "GPL-2.0-only",
+    "GPL-3.0": "GPL-3.0-only",
+    "LGPL-2.1": "LGPL-2.1-only",
+    "LGPL-3.0": "LGPL-3.0-only",
+}
 
 SKIP_DIRS = {
     ".git",
@@ -1401,7 +1409,8 @@ def _fetch_spdx_license_text(
     timeout: float = 5.0,
 ) -> tuple[str | None, str | None, str | None]:
     """Fetch canonical SPDX full license text from spdx/license-list-data (v3.26.0, fallback main)."""
-    encoded = urllib.parse.quote(spdx_id, safe="")
+    remote_id = SPDX_TEXT_FILE_ALIASES.get(spdx_id, spdx_id)
+    encoded = urllib.parse.quote(remote_id, safe="")
     primary_url = SPDX_TEXT_URL_TEMPLATE.format(ref=SPDX_DATA_REF, spdx_id=encoded)
     text, status, err = _fetch_text_url(primary_url, timeout=timeout)
     if text is not None:

@@ -519,7 +519,7 @@ class TestLicenseBundle(unittest.TestCase):
                 fetched_urls.append(url)
                 if url.endswith("/MIT.txt"):
                     return ("Canonical MIT License Text\n", 200, None)
-                if url.endswith("/LGPL-2.1.txt"):
+                if url.endswith("/LGPL-2.1-only.txt"):
                     return ("Canonical LGPL-2.1 License Text\n", 200, None)
                 return (None, 404, "HTTP 404: Not Found")
 
@@ -537,7 +537,7 @@ class TestLicenseBundle(unittest.TestCase):
             self.assertTrue((licenses_dir / "LGPL-2.1.txt").is_file())
             # MIT appeared in root and vendor/a, so it must only be fetched once
             self.assertEqual(len([u for u in fetched_urls if u.endswith("/MIT.txt")]), 1)
-            self.assertEqual(len([u for u in fetched_urls if u.endswith("/LGPL-2.1.txt")]), 1)
+            self.assertEqual(len([u for u in fetched_urls if u.endswith("/LGPL-2.1-only.txt")]), 1)
 
             # NOTICE* copied to LICENSES/NOTICES/ and custom license copied to LICENSES/custom/
             notice_rel = "LICENSES/NOTICES/vendor__a__NOTICE.txt"
