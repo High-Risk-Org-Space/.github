@@ -103,6 +103,16 @@ on:
         required: false
         type: boolean
         default: true
+      bundle_license_texts:
+        description: "Fetch canonical SPDX full texts into output_dir/LICENSES/<SPDX-ID>.txt"
+        required: false
+        type: boolean
+        default: true
+      bundle_custom_license_files:
+        description: "Copy NOTICE* files to LICENSES/NOTICES/ and manual-review license files to LICENSES/custom/"
+        required: false
+        type: boolean
+        default: true
       runner:
         description: "GitHub-hosted runner label"
         required: false
@@ -156,6 +166,12 @@ on:
       summary_path:
         description: "Path to generated Markdown summary file"
         value: ${{ jobs.audit.outputs.summary_path }}
+      licenses_dir:
+        description: "Path to generated self-contained LICENSES/ directory"
+        value: ${{ jobs.audit.outputs.licenses_dir }}
+      bundle_manifest_path:
+        description: "Path to generated BUNDLE_MANIFEST.json"
+        value: ${{ jobs.audit.outputs.bundle_manifest_path }}
 
 jobs:
   audit:
@@ -177,6 +193,8 @@ jobs:
       report_path: ${{ steps.audit.outputs.report_path }}
       changelog_path: ${{ steps.audit.outputs.changelog_path }}
       summary_path: ${{ steps.audit.outputs.summary_path }}
+      licenses_dir: ${{ steps.audit.outputs.licenses_dir }}
+      bundle_manifest_path: ${{ steps.audit.outputs.bundle_manifest_path }}
     steps:
       - name: Check out target repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -215,6 +233,8 @@ jobs:
           SCAN_SPDX_HEADERS: ${{ inputs.scan_spdx_headers }}
           RESOLVE_REGISTRY_LICENSES: ${{ inputs.resolve_registry_licenses }}
           INCLUDE_CHANGELOG: ${{ inputs.include_changelog }}
+          BUNDLE_LICENSE_TEXTS: ${{ inputs.bundle_license_texts }}
+          BUNDLE_CUSTOM_LICENSE_FILES: ${{ inputs.bundle_custom_license_files }}
         run: |
           set -euo pipefail
           allowlist_arg=()
@@ -232,6 +252,8 @@ jobs:
             --scan-spdx-headers "$SCAN_SPDX_HEADERS" \
             --resolve-registry "$RESOLVE_REGISTRY_LICENSES" \
             --include-changelog "$INCLUDE_CHANGELOG" \
+            --bundle-texts "$BUNDLE_LICENSE_TEXTS" \
+            --bundle-custom "$BUNDLE_CUSTOM_LICENSE_FILES" \
             --github-output "$GITHUB_OUTPUT" \
             "${allowlist_arg[@]}"
 

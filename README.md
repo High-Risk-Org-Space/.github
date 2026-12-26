@@ -74,7 +74,82 @@ Instead of duplicating raw license texts, `scripts/licensing_audit.py` maps dete
 
 ### Outputs for Notifications / Downstream Jobs
 
-Available outputs: `has_findings`, `changed`, `root_license`, `subfolder_license_count`, `dependency_count`, `copyleft_count`, `third_party_copyleft_count`, `unknown_count`, `unresolved_count`, `triggered_template_ids`, `notices_path`, `report_path`, `changelog_path`, and `summary_path`.
+Available outputs: `has_findings`, `changed`, `root_license`, `subfolder_license_count`, `dependency_count`, `copyleft_count`, `third_party_copyleft_count`, `unknown_count`, `unresolved_count`, `triggered_template_ids`, `notices_path`, `report_path`, `changelog_path`, `summary_path`, `licenses_dir`, and `bundle_manifest_path`.
+
+### Self-Contained `LICENSES/` Bundle Layout
+
+When `bundle_license_texts: true` (default) and `bundle_custom_license_files: true` (default), each run emits a self-contained offline bundle inside `output_dir` (default `dist/licensing`):
+
+```text
+dist/licensing/
+├── THIRD_PARTY_NOTICES.md   # or THIRD-PARTY-NOTICES when notices_path is set verbatim
+├── BUNDLE_MANIFEST.json     # sha256, bytes, kind ('spdx-text'|'notice'|'custom'), covered refs
+├── licensing-report.json
+├── CHANGELOG_LICENSING.md
+├── summary.md
+└── LICENSES/
+    ├── MIT.txt              # one canonical full text per unique triggered SPDX ID
+    ├── LGPL-2.1.txt
+    ├── NOTICES/             # verbatim copies of detected NOTICE* files (Apache-2.0)
+    │   └── vendor__foo__NOTICE
+    └── custom/              # verbatim copies of manual-review root/subfolder license files
+        └── vendor__custom__LICENSE
+```
+
+Rendered notices link directly to local `LICENSES/...` paths so offline archives and container images never depend on external URLs, and copyleft entries include column-0 `Source: <url-or-repo-pointer>` lines compatible with `distribution-pack.sh --check`.
+
+### Caller Packaging Snippets
+
+#### Zip / Tar Archive (including Windows `.exe` in `.zip`)
+
+```bash
+# Linux/macOS tarball
+mkdir -p release/app-linux-amd64
+cp dist/app LICENSE release/app-linux-amd64/
+cp dist/licensing/THIRD-PARTY-NOTICES release/app-linux-amd64/
+cp -r dist/licensing/LICENSES release/app-linux-amd64/LICENSES
+cp dist/licensing/BUNDLE_MANIFEST.json release/app-linux-amd64/
+tar -czf app-linux-amd64.tar.gz -C release app-linux-amd64
+
+# Windows .exe zip (PowerShell or zip CLI)
+mkdir -p release/app-windows-amd64
+cp dist/app.exe LICENSE release/app-windows-amd64/
+cp dist/licensing/THIRD-PARTY-NOTICES release/app-windows-amd64/
+cp -r dist/licensing/LICENSES release/app-windows-amd64/LICENSES
+cp dist/licensing/BUNDLE_MANIFEST.json release/app-windows-amd64/
+(cd release && zip -r ../app-windows-amd64.zip app-windows-amd64)
+```
+
+#### Docker Image (`COPY` into `/licenses/`)
+
+```dockerfile
+COPY LICENSE /licenses/LICENSE
+COPY dist/licensing/THIRD-PARTY-NOTICES /licenses/THIRD-PARTY-NOTICES
+COPY dist/licensing/LICENSES/ /licenses/LICENSES/
+COPY dist/licensing/BUNDLE_MANIFEST.json /licenses/BUNDLE_MANIFEST.json
+```
+
+#### Aligning with `ci-workflows/templates/distribution-pack/distribution-pack.sh`
+
+Set `notices_path: THIRD-PARTY-NOTICES` in the caller workflow so the generated filename matches `distribution-pack.sh`'s default `--notices THIRD-PARTY-NOTICES`, with `Source:` pointers for copyleft components and no `CHANGE-ME`/`TODO`/`XXX` placeholders:
+
+```yaml
+jobs:
+  licensing:
+    uses: High-Risk-Org-Space/.github/.github/workflows/release-licensing.yml@dev
+    with:
+      notices_path: THIRD-PARTY-NOTICES
+      bundle_license_texts: true
+      bundle_custom_license_files: true
+      upload_artifact: true
+```
+
+```bash
+bash templates/distribution-pack/distribution-pack.sh \
+  --pack --dist release/app-linux-amd64 \
+  --notices dist/licensing/THIRD-PARTY-NOTICES \
+  --copyleft aggregation
+```
 
 ### Allowlist JSON Format
 

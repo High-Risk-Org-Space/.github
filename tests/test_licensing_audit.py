@@ -97,7 +97,7 @@ class TestAuditWorkflow(unittest.TestCase):
             (root / "__pycache__").mkdir()
             (root / "__pycache__" / "LICENSE").write_text(GPL3_TEXT, encoding="utf-8")
 
-            report = la.run_audit(root=root, output_dir="dist/licensing")
+            report = la.run_audit(root=root, output_dir="dist/licensing", bundle_texts=False)
             self.assertEqual(report["root_license"], "MIT")
             self.assertEqual(report["counts"]["subfolder_license_count"], 2)
             self.assertEqual(report["counts"]["copyleft_count"], 0)
@@ -113,7 +113,7 @@ class TestAuditWorkflow(unittest.TestCase):
             # Re-run with notices copied into root -> changed must be False
             generated_notices = Path(report["outputs"]["notices_path"]).read_text(encoding="utf-8")
             (root / "THIRD_PARTY_NOTICES.md").write_text(generated_notices, encoding="utf-8")
-            report2 = la.run_audit(root=root, output_dir="dist/licensing")
+            report2 = la.run_audit(root=root, output_dir="dist/licensing", bundle_texts=False)
             self.assertFalse(report2["changed"])
             changelog = Path(report2["outputs"]["changelog_path"]).read_text(encoding="utf-8")
             self.assertIn("No changes since previous notices file.", changelog)
@@ -127,11 +127,11 @@ class TestAuditWorkflow(unittest.TestCase):
                 "# SPDX-License-Identifier: BSD-2-Clause\nprint('hi')\n",
                 encoding="utf-8",
             )
-            report = la.run_audit(root=root, scan_spdx_headers_flag=True)
+            report = la.run_audit(root=root, scan_spdx_headers_flag=True, bundle_texts=False)
             self.assertEqual(report["counts"]["spdx_hit_count"], 1)
             self.assertEqual(report["spdx_hits"][0]["spdx"], "BSD-2-Clause")
 
-            report_off = la.run_audit(root=root, scan_spdx_headers_flag=False)
+            report_off = la.run_audit(root=root, scan_spdx_headers_flag=False, bundle_texts=False)
             self.assertEqual(report_off["counts"]["spdx_hit_count"], 0)
 
     def test_ecosystem_dependency_parsing(self) -> None:
@@ -179,7 +179,7 @@ class TestAuditWorkflow(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            report = la.run_audit(root=root, fail_on="copyleft")
+            report = la.run_audit(root=root, fail_on="copyleft", bundle_texts=False)
             ecosystems = {d["ecosystem"] for d in report["dependencies"]}
             self.assertEqual(ecosystems, {"node", "python", "go", "rust"})
             self.assertEqual(report["counts"]["copyleft_count"], 1)
@@ -190,7 +190,7 @@ class TestAuditWorkflow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             # Missing root license
-            report_missing = la.run_audit(root=root, fail_on="missing_root")
+            report_missing = la.run_audit(root=root, fail_on="missing_root", bundle_texts=False)
             self.assertEqual(report_missing["root_license"], "MISSING")
             self.assertFalse(report_missing["passed"])
 
@@ -203,7 +203,7 @@ class TestAuditWorkflow(unittest.TestCase):
             (root / "third_party" / "gpl").mkdir(parents=True)
             (root / "third_party" / "gpl" / "COPYING").write_text(GPL3_TEXT, encoding="utf-8")
 
-            report_fail = la.run_audit(root=root, fail_on="unknown,copyleft")
+            report_fail = la.run_audit(root=root, fail_on="unknown,copyleft", bundle_texts=False)
             self.assertFalse(report_fail["passed"])
             self.assertEqual(report_fail["counts"]["unknown_count"], 1)
             self.assertEqual(report_fail["counts"]["copyleft_count"], 1)
@@ -222,6 +222,7 @@ class TestAuditWorkflow(unittest.TestCase):
                 root=root,
                 fail_on="unknown,copyleft",
                 allowlist_path="allowlist.json",
+                bundle_texts=False,
             )
             self.assertTrue(report_allowed["passed"])
             self.assertEqual(report_allowed["counts"]["unknown_count"], 0)
@@ -252,6 +253,7 @@ class TestAuditWorkflow(unittest.TestCase):
                     root=root,
                     fail_on="copyleft",
                     allowlist_path="allowlist.json",
+                    bundle_texts=False,
                 )
             finally:
                 os.chdir(prev_cwd)
@@ -277,6 +279,7 @@ class TestAuditWorkflow(unittest.TestCase):
                 root=root,
                 notices_path="THIRD_PARTY_NOTICES.md",
                 github_output_path=str(gh_out),
+                bundle_texts=False,
             )
             self.assertTrue(report["changed"])
             changelog = Path(report["outputs"]["changelog_path"]).read_text(encoding="utf-8")
@@ -299,6 +302,8 @@ class TestAuditWorkflow(unittest.TestCase):
                 "report_path=",
                 "changelog_path=",
                 "summary_path=",
+                "licenses_dir=",
+                "bundle_manifest_path=",
             ):
                 self.assertIn(key, kv_text)
 
@@ -333,7 +338,7 @@ class TestTemplateBasedCompliance(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            report = la.run_audit(root=root)
+            report = la.run_audit(root=root, bundle_texts=False)
             tpl_ids = [t["spdx_id"] for t in report["triggered_templates"]]
             self.assertEqual(tpl_ids, ["Apache-2.0", "MIT"])
             self.assertEqual(report["outputs"]["triggered_template_ids"], "Apache-2.0,MIT")
@@ -370,7 +375,7 @@ class TestTemplateBasedCompliance(unittest.TestCase):
                 "# SPDX-License-Identifier: LicenseRef-MyCustom\n", encoding="utf-8"
             )
 
-            report = la.run_audit(root=root)
+            report = la.run_audit(root=root, bundle_texts=False)
             self.assertEqual([t["spdx_id"] for t in report["triggered_templates"]], ["MIT"])
             manual_paths = [(m["scope"], m["path"], m["license"]) for m in report["manual_review_required"]]
             self.assertIn(("subfolder", "vendor/custom/LICENSE", "Unknown"), manual_paths)
@@ -429,7 +434,7 @@ class TestTemplateBasedCompliance(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            report = la.run_audit(root=root)
+            report = la.run_audit(root=root, bundle_texts=False)
             counts = report["counts"]
             self.assertEqual(counts["root_copyleft_count"], 1)
             self.assertEqual(counts["third_party_copyleft_count"], 1)
@@ -465,7 +470,7 @@ class TestTemplateBasedCompliance(unittest.TestCase):
                 return None
 
             with mock.patch.object(la, "_fetch_json_url", side_effect=fake_fetch) as m_fetch:
-                report = la.run_audit(root=root, resolve_registry=True)
+                report = la.run_audit(root=root, resolve_registry=True, bundle_texts=False)
 
             # Should have queried each unresolved python/node package once
             self.assertEqual(m_fetch.call_count, 4)
@@ -487,6 +492,127 @@ class TestTemplateBasedCompliance(unittest.TestCase):
                 [t["spdx_id"] for t in report["triggered_templates"]],
                 ["Apache-2.0", "MIT"],
             )
+
+
+class TestLicenseBundle(unittest.TestCase):
+    def test_bundle_deduplication_notices_custom_and_manifest(self) -> None:
+        import hashlib
+        import re
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "LICENSE").write_text(MIT_TEXT, encoding="utf-8")
+            (root / "vendor" / "a").mkdir(parents=True)
+            (root / "vendor" / "a" / "LICENSE").write_text(MIT_TEXT, encoding="utf-8")
+            (root / "vendor" / "a" / "NOTICE.txt").write_text(
+                "Vendor A Notice\nCopyright 2025 Vendor A\n", encoding="utf-8"
+            )
+            (root / "vendor" / "b").mkdir(parents=True)
+            (root / "vendor" / "b" / "LICENSE").write_text(LGPL21_TEXT, encoding="utf-8")
+            (root / "vendor" / "custom").mkdir(parents=True)
+            custom_body = "Bespoke custom license terms for Vendor Custom.\n"
+            (root / "vendor" / "custom" / "LICENSE").write_text(custom_body, encoding="utf-8")
+
+            fetched_urls: list[str] = []
+
+            def fake_fetch_text(url: str, timeout: float = 5.0):
+                fetched_urls.append(url)
+                if url.endswith("/MIT.txt"):
+                    return ("Canonical MIT License Text\n", 200, None)
+                if url.endswith("/LGPL-2.1.txt"):
+                    return ("Canonical LGPL-2.1 License Text\n", 200, None)
+                return (None, 404, "HTTP 404: Not Found")
+
+            with mock.patch.object(la, "_fetch_text_url", side_effect=fake_fetch_text):
+                report = la.run_audit(
+                    root=root,
+                    notices_path="THIRD-PARTY-NOTICES",
+                    bundle_texts=True,
+                    bundle_custom=True,
+                )
+
+            out_dir = root / "dist" / "licensing"
+            licenses_dir = out_dir / "LICENSES"
+            self.assertTrue((licenses_dir / "MIT.txt").is_file())
+            self.assertTrue((licenses_dir / "LGPL-2.1.txt").is_file())
+            # MIT appeared in root and vendor/a, so it must only be fetched once
+            self.assertEqual(len([u for u in fetched_urls if u.endswith("/MIT.txt")]), 1)
+            self.assertEqual(len([u for u in fetched_urls if u.endswith("/LGPL-2.1.txt")]), 1)
+
+            # NOTICE* copied to LICENSES/NOTICES/ and custom license copied to LICENSES/custom/
+            notice_rel = "LICENSES/NOTICES/vendor__a__NOTICE.txt"
+            custom_rel = "LICENSES/custom/vendor__custom__LICENSE"
+            self.assertTrue((out_dir / notice_rel).is_file())
+            self.assertTrue((out_dir / custom_rel).is_file())
+            self.assertEqual((out_dir / custom_rel).read_text(encoding="utf-8"), custom_body)
+
+            # Manifest integrity check
+            manifest_path = out_dir / "BUNDLE_MANIFEST.json"
+            self.assertTrue(manifest_path.is_file())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["error_count"], 0)
+            self.assertEqual(manifest["file_count"], 4)
+
+            for rel_key, meta in manifest["files"].items():
+                file_bytes = (out_dir / rel_key).read_bytes()
+                self.assertEqual(meta["sha256"], hashlib.sha256(file_bytes).hexdigest())
+                self.assertEqual(meta["bytes"], len(file_bytes))
+                self.assertIn(meta["kind"], {"spdx-text", "notice", "custom"})
+                self.assertTrue(meta["covered"])
+
+            self.assertEqual(manifest["files"]["LICENSES/MIT.txt"]["kind"], "spdx-text")
+            self.assertEqual(manifest["files"]["LICENSES/MIT.txt"]["spdx_id"], "MIT")
+            self.assertEqual(
+                sorted(manifest["files"]["LICENSES/MIT.txt"]["covered"]),
+                ["LICENSE", "vendor/a/LICENSE"],
+            )
+            self.assertEqual(manifest["files"][notice_rel]["kind"], "notice")
+            self.assertEqual(manifest["files"][custom_rel]["kind"], "custom")
+
+            # Rendered notices filename matches THIRD-PARTY-NOTICES verbatim
+            notices_file = out_dir / "THIRD-PARTY-NOTICES"
+            self.assertTrue(notices_file.is_file())
+            notices_text = notices_file.read_text(encoding="utf-8")
+            # Local offline links present
+            self.assertIn("(LICENSES/MIT.txt)", notices_text)
+            self.assertIn("(LICENSES/LGPL-2.1.txt)", notices_text)
+            self.assertIn(f"({notice_rel})", notices_text)
+            self.assertIn(f"({custom_rel})", notices_text)
+            # Copyleft Source: pointer line starts at column 0 (distribution-pack.sh rule)
+            self.assertRegex(notices_text, re.compile(r"^Source:\s+\S+", re.MULTILINE))
+            # No unfilled placeholders (distribution-pack.sh rule)
+            self.assertIsNone(re.search(r"CHANGE-ME|TODO|XXX", notices_text))
+            self.assertEqual(report["outputs"]["licenses_dir"], str(licenses_dir))
+            self.assertEqual(report["outputs"]["bundle_manifest_path"], str(manifest_path))
+
+    def test_bundle_offline_fetch_failure_and_404_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "LICENSE").write_text(MIT_TEXT, encoding="utf-8")
+            (root / "vendor" / "lib").mkdir(parents=True)
+            (root / "vendor" / "lib" / "LICENSE").write_text(APACHE_TEXT, encoding="utf-8")
+
+            def fake_fetch_text(url: str, timeout: float = 5.0):
+                if "v3.26.0/text/MIT.txt" in url:
+                    return (None, 404, "HTTP 404: Not Found")
+                if "main/text/MIT.txt" in url:
+                    return ("Fallback MIT Text\n", 200, None)
+                return (None, None, "URLError: offline")
+
+            with mock.patch.object(la, "_fetch_text_url", side_effect=fake_fetch_text):
+                report = la.run_audit(root=root, bundle_texts=True, bundle_custom=True)
+
+            out_dir = root / "dist" / "licensing"
+            self.assertTrue((out_dir / "LICENSES" / "MIT.txt").is_file())
+            self.assertFalse((out_dir / "LICENSES" / "Apache-2.0.txt").exists())
+            self.assertTrue(report["passed"])
+            self.assertTrue(any("Apache-2.0" in w for w in report["tool_warnings"]))
+
+            manifest = json.loads((out_dir / "BUNDLE_MANIFEST.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["file_count"], 1)
+            self.assertEqual(manifest["error_count"], 1)
+            self.assertEqual(manifest["errors"][0]["spdx_id"], "Apache-2.0")
+            self.assertIn("offline", manifest["errors"][0]["error"])
 
 
 if __name__ == "__main__":
