@@ -53,6 +53,11 @@ on:
         required: false
         type: boolean
         default: true
+      resolve_registry_licenses:
+        description: "Resolve unresolved Python/Node dependency licenses via PyPI/npm JSON APIs (best-effort)"
+        required: false
+        type: boolean
+        default: false
       upload_artifact:
         description: "Upload generated licensing files as a workflow artifact"
         required: false
@@ -125,11 +130,20 @@ on:
         description: "Number of dependency entries scanned"
         value: ${{ jobs.audit.outputs.dependency_count }}
       copyleft_count:
-        description: "Number of non-allowlisted copyleft findings"
+        description: "Number of non-allowlisted copyleft findings (root + third-party)"
         value: ${{ jobs.audit.outputs.copyleft_count }}
+      third_party_copyleft_count:
+        description: "Number of non-allowlisted third-party copyleft findings (subfolder, SPDX headers, dependencies)"
+        value: ${{ jobs.audit.outputs.third_party_copyleft_count }}
       unknown_count:
         description: "Number of non-allowlisted unknown license findings"
         value: ${{ jobs.audit.outputs.unknown_count }}
+      unresolved_count:
+        description: "Number of unresolved (manifest-only / not-installed) dependencies"
+        value: ${{ jobs.audit.outputs.unresolved_count }}
+      triggered_template_ids:
+        description: "Comma-separated unique SPDX license template IDs triggered"
+        value: ${{ jobs.audit.outputs.triggered_template_ids }}
       notices_path:
         description: "Path to generated notices Markdown file"
         value: ${{ jobs.audit.outputs.notices_path }}
@@ -155,7 +169,10 @@ jobs:
       subfolder_license_count: ${{ steps.audit.outputs.subfolder_license_count }}
       dependency_count: ${{ steps.audit.outputs.dependency_count }}
       copyleft_count: ${{ steps.audit.outputs.copyleft_count }}
+      third_party_copyleft_count: ${{ steps.audit.outputs.third_party_copyleft_count }}
       unknown_count: ${{ steps.audit.outputs.unknown_count }}
+      unresolved_count: ${{ steps.audit.outputs.unresolved_count }}
+      triggered_template_ids: ${{ steps.audit.outputs.triggered_template_ids }}
       notices_path: ${{ steps.audit.outputs.notices_path }}
       report_path: ${{ steps.audit.outputs.report_path }}
       changelog_path: ${{ steps.audit.outputs.changelog_path }}
@@ -196,6 +213,7 @@ jobs:
           ALLOWLIST_PATH: ${{ inputs.allowlist_path }}
           SCAN_DEPENDENCIES: ${{ inputs.scan_dependencies }}
           SCAN_SPDX_HEADERS: ${{ inputs.scan_spdx_headers }}
+          RESOLVE_REGISTRY_LICENSES: ${{ inputs.resolve_registry_licenses }}
           INCLUDE_CHANGELOG: ${{ inputs.include_changelog }}
         run: |
           set -euo pipefail
@@ -212,6 +230,7 @@ jobs:
             --fail-on "$FAIL_ON" \
             --scan-dependencies "$SCAN_DEPENDENCIES" \
             --scan-spdx-headers "$SCAN_SPDX_HEADERS" \
+            --resolve-registry "$RESOLVE_REGISTRY_LICENSES" \
             --include-changelog "$INCLUDE_CHANGELOG" \
             --github-output "$GITHUB_OUTPUT" \
             "${allowlist_arg[@]}"
