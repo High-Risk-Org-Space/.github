@@ -278,7 +278,7 @@ jobs:
           name: ${{ inputs.artifact_name }}
           path: target/${{ inputs.output_dir }}
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 3
 
       - name: Attach generated files to GitHub release
         if: ${{ success() && inputs.release_tag != '' }}
